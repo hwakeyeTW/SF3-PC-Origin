@@ -5,7 +5,7 @@
 
 ## 遊玩
 
-本分支是以 [Origin v1.3.1](https://github.com/Chienlin1014/SF3-PC-Origin/tree/9b375fed155ef43ed15bb57bc0cd613496a00bc0) 為基準的 Fork 原始碼候選，尚未正式發行，未整合上游 v1.4.0。四片免光碟遊玩、跨作品切換及舊資料移轉：
+本分支是以 [Origin v1.3.1](https://github.com/Chienlin1014/SF3-PC-Origin/tree/9b375fed155ef43ed15bb57bc0cd613496a00bc0) 為基準的 Fork 原始碼候選，尚未正式發行，未整合上游 v1.4.0 及後續版本。四片免光碟遊玩、跨作品切換及舊資料移轉：
 
 - [完整安裝說明](docs/player/安裝說明.txt)：系統與光碟需求、首次匯入、安裝驗證、更新移轉與常見問題。
 - [玩家使用說明](docs/player/使用說明.txt)：遊戲操作、存檔與各功能。
