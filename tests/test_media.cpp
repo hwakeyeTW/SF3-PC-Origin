@@ -7,6 +7,9 @@
 #include "../third_party/saturn-recomp/runtime/src/machine/cdrom.cpp"
 #include "../third_party/saturn-recomp/runtime/src/machine/cdblock.cpp"
 #include "../runtime/native/imported.h"
+#include <array>
+#include <charconv>
+#include <iterator>
 
 SaturnConfig g_cfg;
 static uint64_t now_ns;
@@ -23,8 +26,87 @@ void lang_sector(uint32_t fad, uint8_t* data) {
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "line %d, FAD %u: %s\n", __LINE__, fad, #x); return 1; } } while (0)
 
+// The live probe restores only the four CD controller parts, using the same
+// serialization and virtual clock as a trusted v102 machine dump. No PCM is
+// injected: the runtime itself reads the requested track after restoration.
+struct CdPart { const char* name; void (*state)(State&); };
+static constexpr CdPart cd_parts[] = {{"cdblock", cdblock_state}, {"cddrive", cddrive_state},
+                                      {"cdpos", cdpos_state}, {"cdfs", cdfs_state}};
+using CdParts = std::array<std::vector<uint8_t>, 4>;
+
+static bool load_cd_parts(const CdParts& parts) {
+    for (size_t i = 0; i < parts.size(); ++i) {
+        State s;
+        s.data = parts[i]; s.loading = true;
+        cd_parts[i].state(s);
+        if (s.pos != s.data.size()) return false;
+    }
+    return true;
+}
+
+static CdParts save_cd_parts() {
+    CdParts parts;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        State s; cd_parts[i].state(s); parts[i] = std::move(s.data);
+    }
+    return parts;
+}
+
+static bool prepare_track_two(uint32_t& start, uint32_t& end) {
+    CdTrack tracks[99];
+    const int count = cdrom_tracks(tracks, 99);
+    if (count < 2 || g_audio_play || !g_cdda.empty()) return false;
+    start = tracks[1].fad;
+    end = count > 2 ? tracks[2].fad : cdrom_leadout();
+    if (end <= start || !cdrom_is_audio(start)) return false;
+    // CR4 triggers command() immediately, so the guest cannot overwrite CR1-3
+    // between preparation and execution. End at track 2, even on a three-track disc.
+    cd_write(0x90018, 0x1000, 2);
+    cd_write(0x9001c, 0x0200, 2);
+    cd_write(0x90020, 0x0100, 2);
+    cd_write(0x90024, 0x0200, 2);
+    return g_status == ST_PLAY && g_play_start == start && g_play_end == end &&
+           g_repeat_left == 1 && g_audio_play && g_cdda.empty();
+}
+
+static int prepare_cdda(int argc, char** argv) {
+    auto fail = [](const char* why) { std::fprintf(stderr, "prepare-cdda: %s\n", why); return 1; };
+    if (argc != 6) return fail("expected MEDIA GAME SCENARIO CLOCK_NS");
+    int scenario;
+    auto complete = [](const char* text, auto& value) {
+        auto end = text + std::strlen(text);
+        auto r = std::from_chars(text, end, value);
+        return r.ec == std::errc{} && r.ptr == end;
+    };
+    if (!complete(argv[4], scenario) || !complete(argv[5], now_ns) ||
+        !cdrom_validate_media(argv[2], argv[3], scenario) || !cdrom_open_media(argv[2], scenario))
+        return fail("invalid media / game / scenario or clock");
+    cd_init();
+    CdParts parts;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        std::ifstream in(std::string(cd_parts[i].name) + ".in", std::ios::binary);
+        if (!in) return fail("missing controller part");
+        parts[i].assign(std::istreambuf_iterator<char>(in), {});
+        if (in.bad()) return fail("controller part read failed");
+    }
+    uint32_t start, end;
+    if (!load_cd_parts(parts) || !prepare_track_two(start, end))
+        return fail("need an idle CDDA queue and a valid track 2");
+    CdParts prepared = save_cd_parts();
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (prepared[i].size() != parts[i].size()) return fail("controller part length changed");
+        std::ofstream out(std::string(cd_parts[i].name) + ".out", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(prepared[i].data()), prepared[i].size());
+        out.close();
+        if (!out) return fail("controller part write failed");
+    }
+    std::printf("prepared track 2, FAD %u-%u, repeat 1, empty queue\n", start, end);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     uint32_t fad = 0;
+    if (argc > 1 && std::string(argv[1]) == "--prepare-cdda") return prepare_cdda(argc, argv);
     CHECK(argc >= 4 && argc <= 7);
     std::string cue = argv[1], local = argv[2], game = argv[3];
     CHECK(!imported::accepts(0, "GS-9188"));
@@ -151,6 +233,21 @@ int main(int argc, char** argv) {
     CHECK(audio > 0);
     // Let the CD block play each track twice at 75 sectors/second. Compare
     // the samples delivered to the SCSP with the CUE, including both channels.
+    cd_init();
+    const auto idle_parts = save_cd_parts();
+    CHECK(load_cd_parts(idle_parts));
+    uint32_t probe_start, probe_end;
+    CHECK(prepare_track_two(probe_start, probe_end));
+    CHECK(probe_start == old[1].fad && probe_end == (count > 2 ? old[2].fad : source.leadout));
+    const auto probe_parts = save_cd_parts();
+    CHECK(!prepare_track_two(probe_start, probe_end)); // already playing
+    cd_init();
+    CHECK(load_cd_parts(probe_parts) && g_audio_play && g_repeat_left == 1 && g_cdda.empty());
+    CHECK(g_play_start == old[1].fad && g_play_end == (count > 2 ? old[2].fad : source.leadout));
+    CHECK(load_cd_parts(idle_parts));
+    CHECK(!g_audio_play && g_cdda.empty());
+    std::printf("CD-DA: serialized controlled track 2 (%d-track disc) OK\n", count);
+
     cd_init();
     for (int i = 1; i < count; ++i) {
         uint32_t start = old[i].fad, end = i + 1 < count ? old[i + 1].fad : source.leadout;
