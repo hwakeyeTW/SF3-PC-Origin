@@ -19,6 +19,8 @@ def programs(game, disc):
             if f.startswith(s['prefix']) and f.endswith('.BIN') and f not in game['programs']:
                 out.append((f[:-4], disc.read(names[f]), int(s['base'], 16)))
     for c in game.get('containers', ()):
+        if c['file'] not in names:
+            raise DiscError('光碟缺少必要程式容器：' + c['file'])
         d, n = disc.read(names[c['file']]), int(c['chunk'], 16)
         for i in range(0, len(d), n):
             out.append(('%s%02X' % (c['prefix'], i // n), d[i:i + n], int(c['base'], 16)))
@@ -47,12 +49,12 @@ def write(job):
     return p.name, files, entries, fns, len(p.code)
 
 
-def main(gamefile, cue, out, *missed):
+def main(gamefile, cue, out, *missed, disc=None):
     """out: a folder for C++, or a file NAME.sf3 for machine code"""
     machine = out.endswith('.sf3')
     t0 = time.time()
     game = json.load(open(gamefile, encoding='utf-8'))
-    disc = Disc(cue)
+    disc = disc or Disc(cue)
     if disc.ident() != (game['product'], game['version']):
         raise DiscError('這張光碟是 %s %s，需要的是 %s %s' % (*disc.ident(), game['product'], game['version']))
     progs = programs(game, disc)
@@ -128,6 +130,13 @@ def main(gamefile, cue, out, *missed):
 
 if __name__ == '__main__':
     try:
-        main(*sys.argv[1:])
-    except DiscError as e:
+        if sys.argv[3:4] in (['--media'], ['--stage']):
+            import media
+            args = sys.argv[1:]
+            replace = args[2] == '--media' and args[-1] == '--replace'
+            if replace: args = args[:-1]
+            media.install(*args, main, replace=replace)
+        else:
+            main(*sys.argv[1:])
+    except (DiscError, OSError) as e:
         sys.exit('ERROR ' + str(e))

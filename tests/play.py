@@ -1,11 +1,13 @@
 """Plays on from a state and shows what happened:
     python tests/play.py FROM TO FIELDS "20:C 60:UP@90 ..." [EVERY] [run options...]
 FROM and TO are names in build/st (FROM - : power-on), times are fields after FROM, @ how long a key is held (6).
-MASH:KEY:STEP presses KEY every STEP fields all the way. Pictures (our renderer) every EVERY fields go to build/play/TO.png."""
+MASH:KEY:STEP presses KEY every STEP fields all the way. SF3_MEDIA selects an imported Media.txt next to sc1jp.sf3 instead of a CUE (native build).
+Pictures (our renderer) every EVERY fields go to build/play/TO.png."""
 import os, re, subprocess, sys, glob
 from PIL import Image, ImageDraw
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\', '/')
-D = open(R + '/build/discs.txt', encoding='utf8').read().strip()     # the folder with the four .CUE files
+media = os.environ.get('SF3_MEDIA')
+D = R if media else open(R + '/build/discs.txt', encoding='utf8').read().strip()     # the folder with the four .CUE files
 N = os.environ.get('SF3_DISC', '3')          # the scenario
 src, dst, n, script = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 rest = sys.argv[5:]
@@ -24,10 +26,13 @@ out = R + '/build/play/' + dst
 os.makedirs(out, exist_ok=True); os.makedirs(R + '/build/st', exist_ok=True)
 for f in glob.glob(out + '/*.png'): os.remove(f)
 shots = [at + t for t in range(every, n + 1, every)]
-cmd = [R + '/build/' + os.environ.get('SF3_EXE', 'sc%sjp/sc%sjp.exe' % (N, N)), '--cue', 'SHINING_FORCE_3_%s.CUE' % N, '--headless', '--out', out, '--clock', '1998-09-23T12:00:00',
+cmd = [R + '/build/' + os.environ.get('SF3_EXE', 'native/native.exe' if media else 'sc%sjp/sc%sjp.exe' % (N, N)), '--cue', 'SHINING_FORCE_3_%s.CUE' % N, '--headless', '--out', out, '--clock', '1998-09-23T12:00:00',
        '--vblanks', str(at + n + 3), '--input', ','.join('%d:%s' % (at + t, k) for t, k in ev) or '0:', '--shot', ','.join(map(str, shots)),
        '--gpu-shots', '1', '--state-at', str(at + n), '--state-out', st % dst]
-if os.environ.get('SF3_GAME'): cmd[1:1] = ['--game', R + '/' + os.environ['SF3_GAME']]
+if media:
+    media = os.path.abspath(media)
+    cmd[1:3] = ['--game', os.path.join(os.path.dirname(media), 'sc1jp.sf3'), '--media', media]
+elif os.environ.get('SF3_GAME'): cmd[1:1] = ['--game', R + '/' + os.environ['SF3_GAME']]
 if src != '-': cmd += ['--state-in', st % src]
 if '--save' not in rest: cmd += ['--save', '-']
 p = subprocess.run(cmd + rest, cwd=D, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL)

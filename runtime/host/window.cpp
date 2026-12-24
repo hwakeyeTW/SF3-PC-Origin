@@ -14,6 +14,10 @@
 #include "party_window.h"
 #include <windows.h>
 #include <windowsx.h>
+#ifdef SF3_NATIVE
+#include "../native/imported.h"
+#include <filesystem>
+#endif
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <d3d11_1.h>
@@ -38,6 +42,9 @@ using Microsoft::WRL::ComPtr;
 
 static HWND g_wnd;
 static std::atomic<bool> g_quit, g_menu_open, g_bar_open, g_ready, g_failed;
+#ifdef SF3_NATIVE
+static std::atomic<int> g_pending_title{-1};
+#endif
 static std::atomic<bool> g_grab;                // F12: the window as it is, to a file
 static std::mutex g_lock;                       // the newest picture
 static Frame g_new;
@@ -485,7 +492,7 @@ static void draw_menu(float w, float h) {
 // ---- the menu bar ------------------------------------------------------------------------------------------
 // Everything a mouse can reach at the top of the window, with the keys that do the same beside it.
 enum { ID_MENU = 100, ID_SHOT, ID_SHOTS, ID_DISC, ID_QUIT, ID_SPEED_KEY, ID_FULL, ID_SMOOTH, ID_SHARP, ID_WIDE, ID_NARROW, ID_WATER, ID_FACES, ID_TITLES, ID_JAPANESE, ID_CHINESE, ID_BOLD, ID_FONT_OTHER, ID_KEYS, ID_KEYS_DEFAULT, ID_TUNE, ID_PARTY, ID_KEEP, ID_GROWTH, ID_FIX, ID_BACKUPS, ID_QSAVE, ID_QLOAD, ID_QLAST, ID_NONE,
-       ID_SPEED = 1000, ID_WINDOW = 2000, ID_VOLUME = 3000, ID_DEAD = 4000, ID_DETAIL = 5000, ID_FONT = 900, ID_EXP = 6000, ID_GOLD = 7000, ID_FRIENDS = 8000 };
+       ID_SPEED = 1000, ID_WINDOW = 2000, ID_VOLUME = 3000, ID_DEAD = 4000, ID_DETAIL = 5000, ID_FONT = 900, ID_EXP = 6000, ID_GOLD = 7000, ID_FRIENDS = 8000, ID_IMPORTED = 8100 };
 static std::wstring keys_of(int action) {
     std::wstring s;
     for (int k : g_conf.key[action]) if (k) s += (s.empty() ? L"" : L"、") + key_name(k);
@@ -518,7 +525,29 @@ static void bar_fill(HMENU m, int which) {
         add(ID_SHOT, L"擷取畫面" + keys_of(ACT_SHOT));
         add(ID_SHOTS, L"開啟截圖資料夾");
         line();
-        add(ID_DISC, L"更換光碟映像…");
+#ifdef SF3_NATIVE
+        if (!g_cfg.media.empty()) {
+            HMENU choices = CreatePopupMenu();
+            // Four fixed identities; only the same validated resolver used by
+            // the Launcher can enable a title. No path or staging enumeration.
+            for (const auto& title : sf3_media::titles) {
+                int selected = title.scenario - 1;
+                const auto dir = imported::current(exe_dir(), selected);
+                std::error_code error;
+                bool running = title.scenario == g_sf3_scenario;
+                bool active = running && !dir.empty() &&
+                    std::filesystem::equivalent(g_cfg.media, dir + "Media.txt", error);
+                std::wstring label = title.label;
+                if (active) label += L"（使用中）";
+                else if (running) label += L"（本作品執行中）";
+                else if (dir.empty()) label += L"（未匯入或資料不完整）";
+                UINT flags = MF_STRING | (dir.empty() ? MF_GRAYED : 0) | (running ? MF_CHECKED : 0);
+                AppendMenuW(choices, flags, ID_IMPORTED + selected, label.c_str());
+            }
+            AppendMenuW(m, MF_POPUP, (UINT_PTR)choices, L"切換作品（重新啟動）");
+        } else
+#endif
+            add(ID_DISC, L"更換光碟映像…");
         line();
 #ifdef SF3_NATIVE
         add(ID_TITLES, L"回到作品選擇畫面");
@@ -619,6 +648,26 @@ static void tune_to(int row, int& v, int to) {
     for (int i = 0; i < 4 && v != to; ++i) tune_change(row, 1, 0);
 }
 static void bar_command(int id) {
+#ifdef SF3_NATIVE
+    if (!g_cfg.media.empty() && id >= ID_IMPORTED && id < ID_IMPORTED + 4) {
+        if (g_quit || g_pending_title != -1) return;
+        int selected = id - ID_IMPORTED;
+        const auto* title = sf3_media::by_scenario(selected + 1);
+        auto result = imported::choose_switch(exe_dir(), g_sf3_scenario, selected, [&] {
+            std::wstring question = L"切換作品並重新啟動？\n" + std::wstring(title->label) +
+                L"\n\n未儲存的遊戲進度將遺失。";
+            return MessageBoxW(g_wnd, question.c_str(), L"切換作品",
+                               MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+        });
+        if (result == imported::SwitchDecision::selected) {
+            g_pending_title = selected;
+            g_quit = true;
+        } else if (result == imported::SwitchDecision::unavailable) {
+            osd(L"所選作品的匯入資料不完整，請重新轉換。");
+        }
+        return;                         // same / cancel never change settings
+    }
+#endif
     if (id >= ID_DETAIL && id <= ID_DETAIL + 8) g_conf.detail = id - ID_DETAIL;
     else     if (id >= ID_SPEED && id <= ID_SPEED + 150) {
         int v = id - ID_SPEED;
@@ -646,6 +695,9 @@ static void bar_command(int id) {
         break;
     }
     case ID_DISC: {
+#ifdef SF3_NATIVE
+        if (!g_cfg.media.empty()) return;  // local titles use ID_IMPORTED only
+#endif
         std::string c = pick_disc();
         if (!c.empty()) { g_conf.disc = c; osd(L"下次啟動時使用新的映像"); }
         break;
@@ -946,6 +998,19 @@ static std::string pick_disc() {
     CoTaskMemFree(p);
     return u;
 }
+
+#ifdef SF3_NATIVE
+// Called on the runtime thread after the ordinary BUP and quick-save
+// shutdown. Re-resolve here, not from a menu's old directory snapshot.
+void sf3_finish_switch() {
+    const int selected = g_pending_title.exchange(-2);
+    if (selected < 0) return;
+    const auto args = imported::start_args(exe_dir(), selected);
+    if (args.empty() || !sf3_start(args))
+        MessageBoxW(nullptr, L"無法啟動所選作品。請重新開啟作品選擇畫面，確認匯入資料完整。",
+                    L"切換作品", MB_OK | MB_ICONERROR);
+}
+#endif
 
 void sf3_host_start(SaturnConfig& cfg) {
     config_load();

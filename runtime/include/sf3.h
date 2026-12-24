@@ -25,6 +25,8 @@ bool sf3_present();                         // a field is complete: true if the 
 void host_fatal(const char* what);
 int sf3_launcher();                         // runtime/native/launcher.cpp: the first window of the player's build
 bool sf3_start(const std::string& args);    // this program again
+void sf3_finish_switch();                 // after backup and state writers finish
+bool sf3_local_faces_ready(const std::string& media);  // validated current 3/P local pair
 // The player's quick save: the whole machine in saves/quick/, apart from the saves the game makes itself (state.cpp).
 enum { QUICK_SAVE = 1, QUICK_LOAD, QUICK_LOAD_LAST };                                  // the last one: the one before the newest
 enum { QUICK_SAVED = 1, QUICK_LOADED, QUICK_NONE, QUICK_BROKEN, QUICK_OTHER, QUICK_NOT_NOW, QUICK_NOT_WRITTEN };

@@ -17,12 +17,19 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <vector>
 
 struct CueFile { std::string path; uint32_t fad, sectors; int secsize; bool audio; FILE* f; uint32_t first = 0; };   // first: the sector of the file at `fad`
 struct CueTrack { int num; uint32_t fad; bool audio; };
-struct Image { std::vector<CueFile> files; std::vector<CueTrack> tracks; uint32_t leadout = 0; };
+struct LocalMedia;
+struct Image {
+    std::vector<CueFile> files;
+    std::vector<CueTrack> tracks;
+    uint32_t leadout = 0;
+    std::unique_ptr<LocalMedia> local;
+};
 static Image g_disc, g_other;
 
 struct Borrowed { uint32_t fad, sectors, other_fad; };      // a file's sectors past the lead-out
@@ -36,10 +43,26 @@ static uint32_t msf(const std::string& s) {
     return (uint32_t)((m * 60 + sec) * 75 + fr);
 }
 
-static bool open_image(const std::string& cue, Image& im) {
+// MODE1/2048: sync, header (BCD MSF, mode 1), data; EDC/ECC left zero
+static void cooked_header(uint32_t fad, uint8_t* raw) {
+    std::memset(raw, 0, 2352);
+    std::memset(raw + 1, 0xFF, 10);
+    auto bcd = [](uint32_t v) { return (uint8_t)((v / 10) << 4 | (v % 10)); };
+    raw[12] = bcd(fad / 75 / 60); raw[13] = bcd(fad / 75 % 60); raw[14] = bcd(fad % 75); raw[15] = 1;
+}
+
+#include "local_media.inc"
+
+static void close_image(Image& im) {
     for (size_t i = 0; i < im.files.size(); ++i)     // the parts of one file share its handle
         if (!i || im.files[i].f != im.files[i - 1].f) std::fclose(im.files[i].f);
     im = Image{};
+}
+
+static bool open_image(const std::string& cue, Image& im) {
+    close_image(im);
+    // Only the explicit media entry point may consume an import manifest.
+    if (is_media(cue)) return false;
     std::vector<CueFile>& files = im.files;
     std::vector<CueTrack>& tracks = im.tracks;
     std::ifstream in(cue);
@@ -110,7 +133,27 @@ static bool open_image(const std::string& cue, Image& im) {
     return true;
 }
 
-bool cdrom_open(const std::string& cue) { return open_image(cue, g_disc); }
+static void clear_overlays() {
+    g_borrowed.clear();
+    g_rewritten.clear();
+    g_borrowed_tracks.clear();
+}
+
+bool cdrom_open(const std::string& cue) {
+    clear_overlays();
+    return open_image(cue, g_disc);
+}
+
+bool cdrom_open_media(const std::string& path, int scenario) {
+    clear_overlays();
+    close_image(g_disc);
+    Image candidate;
+    const sf3_media::Title* title = nullptr;
+    if (!sf3_media::by_scenario(scenario) || !is_media(path) || !load_media(path, candidate, title, scenario)) return false;
+    g_disc = std::move(candidate);
+    std::fprintf(stderr, "Local media: %zu tracks, leadout %u\n", g_disc.tracks.size(), g_disc.leadout);
+    return true;
+}
 
 static const CueFile* file_of(const Image& im, uint32_t fad) {
     for (const CueFile& f : im.files)
@@ -135,15 +178,12 @@ bool cdrom_is_audio(uint32_t fad) {
 }
 
 static bool read_image(const Image& im, uint32_t fad, uint8_t* raw) {
+    if (im.local) return im.local->read(fad, raw);
     const CueFile* f = file_of(im, fad);
     if (!f) return false;
     _fseeki64(f->f, (long long)(fad - f->fad + f->first) * f->secsize, SEEK_SET);
     if (f->secsize == 2352) return std::fread(raw, 1, 2352, f->f) == 2352;
-    // MODE1/2048: sync, header (BCD MSF, mode 1), data; EDC/ECC left zero
-    std::memset(raw, 0, 2352);
-    std::memset(raw + 1, 0xFF, 10);
-    auto bcd = [](uint32_t v) { return (uint8_t)((v / 10) << 4 | (v % 10)); };
-    raw[12] = bcd(fad / 75 / 60); raw[13] = bcd(fad / 75 % 60); raw[14] = bcd(fad % 75); raw[15] = 1;
+    cooked_header(fad, raw);
     return std::fread(raw + 16, 1, 2048, f->f) == 2048;
 }
 
@@ -281,8 +321,6 @@ bool cdrom_set_size(const char* path, uint32_t size) {
 }
 
 bool cdrom_borrow(const std::string& other_cue, const std::string& files, const std::string& tracks, std::string& error) {
-    for (CueFile& f : g_other.files) std::fclose(f.f);
-    g_other = Image{};
     g_borrowed.clear();
     g_rewritten.clear();
     g_borrowed_tracks.clear();

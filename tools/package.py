@@ -4,7 +4,7 @@ translation. Nothing of the game: every player's own discs are converted on the 
 import glob, os, py_compile, shutil, sys, zipfile
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); os.chdir(R)
 OUT = 'dist/SF3-PC-Origin/'
-CONVERTER = ('convert', 'analyze', 'emit', 'native', 'isa', 'image', 'faces', 'portraits')
+CONVERTER = ('convert', 'analyze', 'emit', 'native', 'isa', 'image', 'media', 'faces', 'portraits')
 LEFT_OUT = {'test', 'idlelib', 'tkinter', 'ensurepip', 'lib2to3', 'turtledemo', 'site-packages', '__pycache__', 'venv', 'pydoc_data', 'curses', 'sqlite3', 'dbm', 'distutils', 'unittest', 'wsgiref', 'xmlrpc', '_pyrepl', 'msilib'}
 PYD = ('_socket', 'select', '_multiprocessing', '_queue', '_overlapped', '_asyncio', '_ctypes', 'unicodedata')
 
@@ -34,7 +34,11 @@ def python(to):
 
 
 def main():
-    keep = [x for x in ('discs', 'saves', 'settings.ini') if os.path.exists(OUT + x)]
+    protected = ['discs', 'saves', 'settings.ini', 'games/imported', 'games/*.sf3', 'games/*.faces',
+                 'games/sc3jp.faces.stage-*', 'games/sc3jp.faces.new']
+    for title in ('sc1jp', 'sc2jp', 'sc3jp', 'scpjp'):
+        protected += ['games/' + title, 'games/' + title + '.stage-*', 'games/' + title + '.rollback']
+    keep = [x for x in protected if glob.glob(OUT + x)]
     if keep: sys.exit('%s has a player\'s %s: move it away first' % (OUT, ', '.join(keep)))
     if os.path.exists(OUT): shutil.rmtree(OUT)
     copy('build/native/native.exe', OUT + 'SF3-PC-Origin.exe')
@@ -50,12 +54,13 @@ def main():
     m = 'third_party/saturn-recomp/runtime/third_party/musashi/'
     copy(m + 'readme.txt', OUT + 'licenses/musashi.txt'); copy(m + 'softfloat/README.txt', OUT + 'licenses/softfloat.txt')
     for f in glob.glob('docs/licenses/*'): copy(f, OUT + 'licenses/' + os.path.basename(f))
-    bad = [f for f in glob.glob(OUT + '**/*', recursive=True) if f.endswith(('.sf3', '.faces', '.bup', '.bin')) and 'font12' not in f]
-    assert not bad, bad
+    bad = [f for f in glob.glob(OUT + '**/*', recursive=True) if f.lower().endswith(('.sf3', '.faces', '.bup', '.bin', '.wav', '.cue', '.iso', '.img', '.state')) and os.path.basename(f) != 'font12.bin' or os.path.basename(f).lower() in ('media.txt', 'meta.dat', 'raw.dat')]
+    if bad: sys.exit(str(bad))
     n = sum(os.path.getsize(f) for f in glob.glob(OUT + '**/*', recursive=True) if os.path.isfile(f))
     print(OUT, n >> 20, 'MB')
     if '--zip' in sys.argv:
         shutil.make_archive('dist/' + sys.argv[sys.argv.index('--zip') + 1], 'zip', 'dist', 'SF3-PC-Origin')
 
 
-main()
+if __name__ == '__main__':
+    main()

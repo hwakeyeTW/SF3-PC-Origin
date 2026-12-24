@@ -3,6 +3,7 @@
 #include "saturn/sh2.h"
 #include "sf3.h"
 #include <windows.h>
+#include "imported.h"
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -127,11 +128,28 @@ bool load(const std::string& path) {
 }
 }
 
+// Keep the actual media root open without delete sharing before validating
+// and loading the program; Data files may be opened much later in gameplay.
+static imported::DirectoryHold g_media_hold;
 // Which game: --game FILE on the command line (the launcher starts this program again with it), before anything else runs.
 static const bool g_loaded = [] {
+    const char* media = nullptr;
+    for (int i = 1; i + 1 < __argc; ++i)
+        if (!std::strcmp(__argv[i], "--media")) media = __argv[i + 1];
     for (int i = 1; i + 1 < __argc; ++i)
         if (!std::strcmp(__argv[i], "--game")) {
-            if (load(__argv[i + 1])) return true;
+            if (media) {
+                auto dir = imported::path(media).parent_path();
+                if (!g_media_hold.open(dir.empty() ? imported::fs::path(L".") : dir)) return false;
+            }
+            const auto* title = media ? cdrom_validate_media(media, __argv[i + 1]) : nullptr;
+            if (media && !title) return false;
+            if (load(__argv[i + 1])) {
+                if (!title || sf3_media::matches(*title, g_sf3_scenario, g_sf3_game, g_sf3_product,
+                                                g_sf3_version, g_sf3_title)) return true;
+                g_sh2_nmodules = 0; // the actually loaded program must match the validated manifest
+                return false;
+            }
             std::fprintf(stderr, "sf3: %s cannot be used; convert the disc again\n", __argv[i + 1]);
             return false;
         }

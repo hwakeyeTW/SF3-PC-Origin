@@ -32,6 +32,7 @@
 
 // ---- the machine (machine.cpp) -------------------------------------------------------
 struct SaturnConfig {
+    std::string media;              // imported Media.txt, exclusive with cue
     std::string cue;                // the disc
     std::string out = ".";          // logs, pictures and dumps go here
     std::string save;               // the backup memory's file; "-": none; empty: one per game in the user's data directory
@@ -172,6 +173,7 @@ void agent_poll();                   // pause for the agent's commands, if a ste
 
 // ---- CD block (cdblock.cpp, cdrom.cpp) ------------------------------------------------
 bool cdrom_open(const std::string& cue);
+bool cdrom_open_media(const std::string& path, int scenario);
 bool cdrom_read(uint32_t fad, uint8_t* raw2352);      // false outside the disc
 bool cdrom_is_audio(uint32_t fad);
 struct CdTrack { uint32_t fad, ctrladr; };

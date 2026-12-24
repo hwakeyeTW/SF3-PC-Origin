@@ -201,6 +201,7 @@ static bool deliver_sector() {
 
 static void play_ended() {
     if (g_repeat_left > 0 || g_repeat == 0xF) {
+        if (g_audio_play) sat_trace("CD-DA: wrap FAD %u to %u", g_fad, g_play_start);
         if (g_repeat != 0xF) --g_repeat_left;
         g_fad = g_play_start;
         g_play_t0 = sat_now();

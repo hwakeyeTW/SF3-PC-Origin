@@ -654,7 +654,13 @@ int saturn_main(const SaturnConfig& cfg) {
     parse_writes(cfg.writes);
     parse_cheats(cfg.cheats);
     parse_keep(cfg.progress_keep);
-    if (!cdrom_open(cfg.cue)) { std::fprintf(stderr, "cannot open the disc %s\n", cfg.cue.c_str()); return 2; }
+    if (!cfg.media.empty()) {
+        if (!cdrom_open_media(cfg.media, g_sf3_scenario)) {
+            std::fprintf(stderr, "Cannot open imported media. Import the disc again.\n");
+            if (!cfg.headless) host_fatal("無法開啟匯入的檔案，請重新轉換這部作品。");
+            return 2;
+        }
+    } else if (!cdrom_open(cfg.cue)) { std::fprintf(stderr, "cannot open the disc %s\n", cfg.cue.c_str()); return 2; }
     if (!cfg.other_disc.empty()) {
         std::string error;
         if (!cdrom_borrow(cfg.other_disc, cfg.from_other, cfg.tracks_from_other, error)) {
@@ -718,5 +724,8 @@ int saturn_main(const SaturnConfig& cfg) {
     state_finish();
     std::fflush(stderr);
     std::fflush(stdout);
+#ifdef SF3_NATIVE
+    sf3_finish_switch();            // no game or save writers remain active
+#endif
     std::_Exit(0);                  // the slave's thread is parked: do not wait for it
 }

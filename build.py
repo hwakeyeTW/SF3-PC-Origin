@@ -3,8 +3,8 @@
 Finds Visual Studio's compiler and ninja; only files that changed are compiled again."""
 import glob, os, shutil, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
-NINJA = glob.glob(r'C:\Program Files*\Microsoft Visual Studio\2022\*\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe')
-VARS = glob.glob(r'C:\Program Files*\Microsoft Visual Studio\2022\*\VC\Auxiliary\Build\vcvars64.bat')
+NINJA = glob.glob(r'C:\Program Files*\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe')
+VARS = glob.glob(r'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Auxiliary\Build\vcvars64.bat')
 
 SHADERS = [('runtime/gpu/vdp2.hlsl', 'vdp2_main', 'main', 'cs_5_0'), ('runtime/gpu/vdp1.hlsl', 'vdp1_main', 'main', 'cs_5_0'),
            ('runtime/gpu/display.hlsl', 'display_vs', 'vs', 'vs_5_0'), ('runtime/gpu/display.hlsl', 'display_ps', 'ps', 'ps_5_0')]

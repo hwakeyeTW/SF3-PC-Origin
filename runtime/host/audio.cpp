@@ -17,7 +17,7 @@ static const int kTarget = 5;                       // blocks waiting: 50 ms
 static int16_t g_ring[kRing][kBlock * 2];
 static int g_at, g_fill;
 static bool g_running;
-static uint64_t g_blocks, g_starved, g_dropped;
+static uint64_t g_blocks, g_starved, g_dropped, g_submitted;
 static double g_level = kTarget;
 
 bool host_audio_open() {
@@ -40,7 +40,9 @@ static void submit() {
     XAUDIO2_BUFFER b{};
     b.AudioBytes = sizeof g_ring[0];
     b.pAudioData = (const BYTE*)g_ring[g_at];
-    g_voice->SubmitSourceBuffer(&b);
+    if (SUCCEEDED(g_voice->SubmitSourceBuffer(&b)) && g_cfg.trace)
+        for (int i = 0; i < kBlock; ++i)
+            if (g_ring[g_at][2*i] | g_ring[g_at][2*i+1]) ++g_submitted;
     g_at = (g_at + 1) % kRing;
     ++g_blocks;
     if (!g_running && queued + 1 >= kTarget) { g_voice->Start(); g_running = true; }
@@ -62,6 +64,8 @@ void host_audio_push(const int16_t* lr, int n) {
     }
 }
 void host_audio_report() {
+    if (g_voice && g_cfg.trace) std::fprintf(stderr, "  XAudio2: %llu non-silent stereo frames submitted\n",
+                                            (unsigned long long)g_submitted);
     if (g_voice) std::fprintf(stderr, "  sound device: %llu blocks of 10 ms, %llu gaps, %llu dropped\n",
                               (unsigned long long)g_blocks, (unsigned long long)g_starved, (unsigned long long)g_dropped);
 }

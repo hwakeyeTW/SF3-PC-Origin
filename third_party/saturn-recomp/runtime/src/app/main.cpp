@@ -72,6 +72,9 @@
 #include "text.h"
 #include "tune.h"
 #include "sf3.h"
+#ifdef SF3_NATIVE
+#include "sf3_media.h"
+#endif
 #include "host.h"
 #include <algorithm>
 #include <cstdio>
@@ -98,6 +101,12 @@ static int parse_args(SaturnConfig& cfg, bool& launcher, int argc, char** argv) 
         const char* a = argv[i];
         bool more = i + 1 < argc;
         if (!std::strcmp(a, "--cue") && more) cfg.cue = argv[++i];
+#ifdef SF3_NATIVE
+        else if (!std::strcmp(a, "--media") && more) {
+            if (!cfg.media.empty() || !*argv[i + 1]) return 2;
+            cfg.media = argv[++i];
+        }
+#endif
         else if (!std::strcmp(a, "--out") && more) cfg.out = argv[++i];
         else if (!std::strcmp(a, "--save") && more) cfg.save = argv[++i];
         else if (!std::strcmp(a, "--vblanks") && more) cfg.stop_vblanks = std::strtoull(argv[++i], nullptr, 10);
@@ -202,16 +211,35 @@ int main(int argc, char** argv) {
     bool launcher = false;
     if (int bad = parse_args(cfg, launcher, argc, argv)) return bad;
 #ifdef SF3_NATIVE
+    // A migrated native game needs an explicit source. Never offer a saved
+    // image path when a local launch is incomplete.
+    const auto* title = sf3_media::by_scenario(g_sf3_scenario);
+    if (title && cfg.media.empty() && cfg.cue.empty()) {
+        std::fprintf(stderr, "Imported title requires --media Media.txt or --cue DISC.cue.\n");
+        if (!cfg.headless) host_fatal("請從作品選擇畫面啟動已匯入的作品。");
+        return 2;
+    }
+    if (!cfg.media.empty()) {
+        if (launcher || !cfg.cue.empty() || !g_sh2_nmodules || !title ||
+            !sf3_media::matches(*title, g_sf3_scenario, g_sf3_game, g_sf3_product, g_sf3_version, g_sf3_title)) {
+            std::fprintf(stderr, "Invalid --media / --game combination or incomplete import. Import the disc again.\n");
+            if (!cfg.headless) host_fatal("匯入的檔案不完整或版本不符，請重新轉換這部作品。");
+            return 2;
+        }
+    }
     if (!g_sh2_nmodules) {                      // no --game: the player chooses one
         for (int i = 1; i < argc; ++i) if (!std::strcmp(argv[i], "--game")) { host_fatal("轉換好的檔案無法使用，請重新轉換。"); return 2; }
         return sf3_launcher();
     }
 #endif
-    if (cfg.cue.empty() && cfg.headless) { std::fprintf(stderr, "saturn: --cue is required\n"); return 2; }
+    if (cfg.media.empty() && cfg.cue.empty() && cfg.headless) { std::fprintf(stderr, "saturn: --cue is required\n"); return 2; }
     lang_load(exe_dir() + "lang/", g_sf3_game);  // SF3-PC-Origin
-    faces_load(exe_dir() + "games/" + g_sf3_game + ".faces");
+#ifdef SF3_NATIVE
+    if (cfg.media.empty() || (g_sf3_scenario == 3 && sf3_local_faces_ready(cfg.media)))
+#endif
+        faces_load(exe_dir() + "games/" + g_sf3_game + ".faces");
     if (!cfg.headless) sf3_host_start(cfg);
-    if (cfg.cue.empty()) launcher = true;
+    if (cfg.media.empty() && cfg.cue.empty()) launcher = true;
     if (launcher && !cfg.headless) {
         if (!host_launch(cfg)) return host_wants_frame() ? 0 : 2;       // closed, or no window to show it in
         std::vector<char*> extra{argv[0]};

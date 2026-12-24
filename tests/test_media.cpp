@@ -1,0 +1,193 @@
+// Compile only this translation unit. See test_media.py for the command.
+// Use the runtime's private Image reader to keep both discs open without
+// buffering an image in memory or writing any sectors to disk.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "../third_party/saturn-recomp/runtime/src/machine/cdrom.cpp"
+#include "../third_party/saturn-recomp/runtime/src/machine/cdblock.cpp"
+#include "../runtime/native/imported.h"
+
+SaturnConfig g_cfg;
+static uint64_t now_ns;
+uint64_t sat_now() { return now_ns; }
+void sat_trace(const char*, ...) {}
+void sat_note(const char*, ...) {}
+[[noreturn]] void sat_fatal(const char*, ...) { std::abort(); }
+[[noreturn]] void state_fail(const char*) { std::abort(); }
+
+static uint32_t overlay_fad;
+void lang_sector(uint32_t fad, uint8_t* data) {
+    if (fad == overlay_fad) data[123] ^= 0x5a;
+}
+
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "line %d, FAD %u: %s\n", __LINE__, fad, #x); return 1; } } while (0)
+
+int main(int argc, char** argv) {
+    uint32_t fad = 0;
+    CHECK(argc >= 4 && argc <= 7);
+    std::string cue = argv[1], local = argv[2], game = argv[3];
+    CHECK(!imported::accepts(0, "GS-9188"));
+    CHECK(!imported::accepts(0, ""));
+    CHECK(imported::accepts(0, "GS-9175"));
+    CHECK(!imported::accepts(1, "GS-9175"));
+    CHECK(imported::accepts(1, "GS-9188"));
+    CHECK(imported::migrated(2) && imported::migrated(3) && !imported::migrated(4));
+    CHECK(imported::accepts(2, "GS-9203") && !imported::accepts(2, "6106979"));
+    CHECK(imported::accepts(3, "6106979") && !imported::accepts(3, "GS-9203"));
+    if (cue == "--publish" || cue == "--current" || cue == "--migrate" || cue == "--recover" ||
+        cue == "--publish-held" || cue == "--migrate-held" || cue == "--rollback-test") {
+        CHECK(argc == 5 || (cue == "--publish" && argc == 6));
+        int selected = std::atoi(argv[4]);
+        if (cue == "--publish") return imported::publish(local, selected, game, argc == 6 && std::string(argv[5]) == "replace") ? 0 : 2;
+        if (cue == "--migrate") return imported::migrate(local, selected) ? 0 : 2;
+        if (cue == "--recover") return imported::recover(local, selected) ? 0 : 2;
+        if (cue == "--publish-held" || cue == "--migrate-held") {
+            auto dir = imported::current(local, selected);
+            CHECK(!dir.empty()); dir.pop_back();
+            imported::DirectoryHold held;
+            CHECK(held.open(imported::path(dir)));
+            CHECK(!(cue == "--publish-held" ? imported::publish(local, selected, game, true) :
+                                             imported::migrate(local, selected)));
+            CHECK(imported::current(local, selected) == dir + "/");
+            return 0;
+        }
+        if (cue == "--rollback-test") {
+            int moves = 0;
+            auto fail_second = [&](const std::string& a, const std::string& b) {
+                return ++moves != 2 && imported::move_directory(a,b);
+            };
+            CHECK(!imported::publish_with_move(local, selected, game, true, fail_second));
+            CHECK(moves == 3);
+            return 0;
+        }
+        CHECK(imported::current(local, selected) == game);
+        return 0;
+    }
+    if (cue == "--choose") {
+        // Real resolver, injectable yes/no confirmation (no UI or game).
+        CHECK(argc == 7);
+        const int selected = std::atoi(argv[3]), running = std::atoi(argv[4]);
+        const std::string action = argv[5];
+        int called = 0;
+        bool hidden = false;
+        const auto dir = imported::current(local, selected);
+        const auto manifest = dir + "Media.txt", temp = dir + "Media-test-hidden.txt";
+        auto result = imported::choose_switch(local, running, selected, [&] {
+            ++called;
+            if (action == "invalidate") {
+                hidden = imported::absent(temp) &&
+                    MoveFileExW(imported::path(manifest).c_str(), imported::path(temp).c_str(), 0);
+            }
+            return action != "no";
+        });
+        if (hidden) CHECK(MoveFileExW(imported::path(temp).c_str(), imported::path(manifest).c_str(), 0));
+        CHECK(int(result) == std::atoi(argv[6]));
+        CHECK(called == (action == "skip" ? 0 : 1));
+        if (action == "invalidate") CHECK(hidden);
+        if (result == imported::SwitchDecision::selected) {
+            auto args = imported::start_args(local, selected);
+            CHECK(args == "--game \"" + imported::program(dir, selected) + "\" --media \"" + manifest + "\"");
+        }
+        return 0;
+    }
+    if (cue == "--reject") {
+        CHECK(!cdrom_validate_media(local, game, argc == 5 ? std::atoi(argv[4]) : 0));
+        return 0;
+    }
+    CHECK(cdrom_open(cue));
+    auto first = cdrom_first_file();
+    CHECK(!first.empty());
+    uint32_t boot, size, at, n;
+    CHECK(cdrom_find(first.c_str(), &boot, &size));
+    CdTrack old[99], now[99];
+    int count = cdrom_tracks(old, 99);
+    CHECK(count >= 2);
+    Image source = std::move(g_disc);
+    g_disc = Image{};
+    CHECK(argc == 5);
+    const int scenario = std::atoi(argv[4]);
+    const auto* title = cdrom_validate_media(local, game, scenario);
+    CHECK(title && title->scenario == scenario);
+    const int other_scenario = scenario == 1 ? 2 : 1;
+    CHECK(!cdrom_validate_media(local, game, other_scenario));
+    CHECK(!cdrom_open(local));
+    CHECK(!cdrom_open_media(cue, scenario));
+    CHECK(!cdrom_open_media(local, other_scenario));
+    CHECK(cdrom_open_media(local, scenario));
+    CHECK(cdrom_leadout() == source.leadout);
+    CHECK(cdrom_tracks(now, 99) == count);
+    for (int i = 0; i < count; ++i)
+        CHECK(old[i].fad == now[i].fad && old[i].ctrladr == now[i].ctrladr);
+    CHECK(cdrom_first_file() == first);
+    CHECK(cdrom_find(first.c_str(), &at, &n) && at == boot && n == size);
+    Rec original_audio_ref;
+    Reader own = [&](uint32_t f, uint8_t* raw) { return read_image(source, f, raw); };
+    if (find_rec("CDDA2", original_audio_ref, own))
+        CHECK(cdrom_find("CDDA2", &at, &n) && at == 150 + original_audio_ref.lba && n == original_audio_ref.size);
+    if (first == "ZTEST.BIN") {
+        CHECK(cdrom_find("/SUB/INNER.BIN", &at, &n) && at == 249 && n == 37);
+        CHECK(!cdrom_find("MISSING", &at, &n));
+    }
+    uint8_t a[2352], b[2352];
+    unsigned holes = 0, audio = 0;
+    for (fad = 149; fad <= source.leadout; ++fad) {
+        uint32_t end;
+        auto t = track_at(source, fad, end);
+        CHECK(cdrom_is_audio(fad) == (t && t->audio));
+        bool ok = read_image(source, fad, a);
+        CHECK(cdrom_read_disc(fad, b) == ok);
+        if (!ok) {
+            if (fad >= 150 && fad < source.leadout) ++holes;
+            continue;
+        }
+        if (cdrom_is_audio(fad)) ++audio;
+        // All four CD block views, including PCM and the raw tail.
+        for (int len : {2048, 2336, 2340, 2352}) {
+            int offset = len == 2048 ? (a[15] == 2 ? 24 : 16) : 2352 - len;
+            CHECK(std::memcmp(a + offset, b + offset, len) == 0);
+        }
+    }
+    CHECK(audio > 0);
+    // Let the CD block play each track twice at 75 sectors/second. Compare
+    // the samples delivered to the SCSP with the CUE, including both channels.
+    cd_init();
+    for (int i = 1; i < count; ++i) {
+        uint32_t start = old[i].fad, end = i + 1 < count ? old[i + 1].fad : source.leadout;
+        start_play((i + 1) << 8, (i + 1) << 8, 1);
+        CHECK(g_audio_play && g_play_end == end);
+        for (int pass = 0; pass < 2; ++pass) {
+            uint64_t epoch = now_ns;
+            CHECK(g_status == ST_PLAY && g_fad == start);
+            for (fad = start; fad <= end; ++fad) {
+                now_ns = epoch + ((fad - start + 1) * 1000000000ull + 74) / 75;
+                cd_tick();
+                if (fad == end || !read_image(source, fad, a)) {
+                    CHECK(g_cdda.empty());
+                    continue;
+                }
+                CHECK(g_cdda.size() == 1176);
+                for (int j = 0; j < 2352; j += 4) {
+                    int16_t lr[2];
+                    cd_audio_sample(lr);
+                    CHECK(!std::memcmp(lr, a + j, 4));
+                }
+            }
+        }
+        CHECK(g_status == ST_PAUSE && g_fad == end);
+    }
+    std::printf("CD-DA: two passes per track OK\n");
+    fad = overlay_fad = boot;
+    CHECK(read_image(source, fad, a));
+    CHECK(cdrom_read(fad, b));
+    b[16 + 123] ^= 0x5a;
+    CHECK(!std::memcmp(a, b, sizeof a));
+    CHECK(cdrom_read_disc(fad, b) && !std::memcmp(a, b, sizeof a));
+    overlay_fad = 0;
+    uint32_t changed = size % 2048 ? size + 1 : size - 1;
+    CHECK(!cdrom_set_size(first.c_str(), size + 2048));
+    CHECK(cdrom_set_size(first.c_str(), changed));
+    CHECK(cdrom_find(first.c_str(), &at, &n) && at == boot && n == changed);
+    CHECK(cdrom_set_size(first.c_str(), size));
+    std::printf("%d tracks, %u sectors, %u holes, %u audio sectors\n", count, source.leadout - 150, holes, audio);
+}
