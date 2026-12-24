@@ -5,12 +5,16 @@
 
 ## 遊玩
 
-本分支是以 [Origin v1.3.0](https://github.com/Chienlin1014/SF3-PC-Origin/tree/10875bef19541b9ed27fe0e5d3b91a90780c34bf) 為基準的 Fork 原始碼候選，尚未正式發行，未整合上游 v1.4.0。四片免光碟遊玩、跨作品切換及舊資料移轉，請先看[候選版變更紀錄](CHANGELOG.md)及[玩家使用說明](docs/player/使用說明.txt)。
+本分支是以 [Origin v1.3.0](https://github.com/Chienlin1014/SF3-PC-Origin/tree/10875bef19541b9ed27fe0e5d3b91a90780c34bf) 為基準的 Fork 原始碼候選，尚未正式發行，未整合上游 v1.4.0。四片免光碟遊玩、跨作品切換及舊資料移轉：
+
+- [完整安裝說明](docs/player/安裝說明.txt)：系統與光碟需求、首次匯入、安裝驗證、更新移轉與常見問題。
+- [玩家使用說明](docs/player/使用說明.txt)：遊戲操作、存檔與各功能。
+- [候選版變更紀錄](CHANGELOG.md)。
 
 若要下載原版程式，請到[上游 Releases](https://github.com/Chienlin1014/SF3-PC-Origin/releases)；該下載項目不是本分支的候選包。
 
 自行建置後，可用 `tools/package.py` 組成 `dist/SF3-PC-Origin/`。執行 `SF3-PC-Origin.exe`，以自己合法持有的日版光碟或 CUE 映像逐片匯入；完成後，遊戲從啟動器旁的 `games/<作品 ID>/` 直接讀取，不必再掛載光碟或指定映像。
-使用已建置的啟動器不需安裝開發工具；轉換器將 SH-2 轉成 x64 機器碼，與該片資料一起放在作品目錄內。
+使用已建置的啟動器不需安裝開發工具；轉換器將 SH-2 轉成 x64 機器碼，與該片資料一起放在作品目錄內。完整玩家套件根目錄亦附有「安裝說明.txt」及「使用說明.txt」，無須連網即可查閱。
 開發時也可以直接執行 `build/scNjp/scNjp.exe`（C++ 版）。設定存在程式旁邊的 `settings.ini`，存檔在 `saves/`（四片共用，特典的特別戰鬥也讀第三部的存檔，進度繼承因此能用），截圖在 `screenshots/`。
 
 ### 免光碟是怎麼做到的？
