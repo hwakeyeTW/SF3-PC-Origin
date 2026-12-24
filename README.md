@@ -1,14 +1,16 @@
 # SF3-PC-Origin
 
 把玩家自己的《Shining Force III》三部曲與特典光碟（日文原版光碟或映像檔）轉成 Windows 原生程式。非官方，與 SEGA 無關；不是新作，是讓原本的遊戲能在 PC 上玩。需求見 [REQUIREMENTS.md](REQUIREMENTS.md)，製作過程見 [ROADMAP.md](ROADMAP.md)。
-轉換後的程式碼含有遊戲內容，只留在 `build/`，不可散布。
+轉換後的程式與遊戲資料含有原作內容，請留在本機自用，不要散布。
 
 ## 遊玩
 
-玩家請到 [Releases](https://github.com/Chienlin1014/SF3-PC-Origin/releases) 下載壓縮檔，解壓縮後看「使用說明.txt」。
+本分支是以 [Origin v1.3.0](https://github.com/Chienlin1014/SF3-PC-Origin/tree/10875bef19541b9ed27fe0e5d3b91a90780c34bf) 為基準的 Fork 原始碼候選，尚未正式發行，未整合上游 v1.4.0。四片免光碟遊玩、跨作品切換及舊資料移轉，請先看[候選版變更紀錄](CHANGELOG.md)及[玩家使用說明](docs/player/使用說明.txt)。
 
-給玩家的版本由 `tools/package.py`（自用可加 `--pictures`，帶入中文標題卡）組成 `dist/SF3-PC-Origin/`，說明在 `docs/player/使用說明.txt`：執行 `SF3-PC-Origin.exe`，每一片用自己的光碟或 .cue 映像檔轉換一次，之後直接開始。
-玩家的電腦不需要開發工具：轉換程式把 SH-2 直接轉成 x64 機器碼（`games/scNjp.sf3`），附帶的 Python 只負責轉換。
+若要下載原版程式，請到[上游 Releases](https://github.com/Chienlin1014/SF3-PC-Origin/releases)；該下載項目不是本分支的候選包。
+
+自行建置後，可用 `tools/package.py` 組成 `dist/SF3-PC-Origin/`。執行 `SF3-PC-Origin.exe`，以自己合法持有的日版光碟或 CUE 映像逐片匯入；完成後，遊戲從啟動器旁的 `games/<作品 ID>/` 直接讀取，不必再掛載光碟或指定映像。
+使用已建置的啟動器不需安裝開發工具；轉換器將 SH-2 轉成 x64 機器碼，與該片資料一起放在作品目錄內。
 開發時也可以直接執行 `build/scNjp/scNjp.exe`（C++ 版）。設定存在程式旁邊的 `settings.ini`，存檔在 `saves/`（四片共用，特典的特別戰鬥也讀第三部的存檔，進度繼承因此能用），截圖在 `screenshots/`。
 
 | 動作 | 鍵盤 | Xbox 手把 |
