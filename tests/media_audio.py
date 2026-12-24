@@ -130,10 +130,14 @@ def validate_pair(log_base, log_play, base, play, start, end):
         raise RuntimeError('guest requested CD audio during the probe; choose another idle interval')
     if base['cdda'] or 'CD-DA: wrap ' in log_base:
         raise RuntimeError('baseline already has CD audio')
-    wrap = f'CD-DA: wrap FAD {end} to {start}'
-    ended = f'CD: play ended at FAD {end}'
-    if log_play.count('CD-DA: wrap ') != 1 or wrap not in log_play or (
-            log_play.find(ended, log_play.index(wrap)) < 0):
+    prefix = r'^[ \t]*(?:\[[^\r\n]*\][ \t]+)?'
+    wraps = list(re.finditer(prefix + r'CD-DA: wrap FAD ([0-9]+) to ([0-9]+)[ \t]*\r?$',
+                            log_play, re.MULTILINE))
+    endings = list(re.finditer(prefix + r'CD: play ended at FAD ([0-9]+)[ \t]*\r?$',
+                              log_play, re.MULTILINE))
+    if (log_play.count('CD-DA: wrap ') != 1 or len(wraps) != 1
+            or tuple(map(int, wraps[0].groups())) != (end, start)
+            or not any(int(m[1]) == end and m.start() >= wraps[0].end() for m in endings)):
         raise RuntimeError('controlled track did not wrap and end: use more FIELDS or another idle interval')
     validate_metrics(base, play, start, end)
 
@@ -241,6 +245,8 @@ def self_test():
     fails(metrics, log.replace('100 samples', 'bad samples'), 10, 10)
     fails(metrics, log.replace('sound: 100 samples, 0 not silent, the loudest 0.00 of full scale', ''), 10, 10)
     fails(validate_pair, log, controlled.replace('CD: play ended', 'missing'), base, play, 150, 151)
+    fails(validate_pair, log, controlled.replace('to 150', 'to 1500'), base, play, 150, 151)
+    fails(validate_pair, log, controlled.replace('ended at FAD 151', 'ended at FAD 1510'), base, play, 150, 151)
     fails(validate_pair, log, controlled, base, {**play, 'xaudio': base['xaudio']}, 150, 151)
     validate_metrics(base, {**play, 'samples': base['samples'] - 1}, 150, 151)
     validate_metrics(base, {**play, 'samples': base['samples'] + 1}, 150, 151)
