@@ -12,10 +12,12 @@ saves/
 logs/
 screenshots/
 settings.ini
+update/
 *.bin
 !lang/font12.bin
 *.sf3
 *.faces
+*.blood
 *.bup
 *.state
 *.cue
@@ -43,3 +45,10 @@ __pycache__/
 /games/sc3jp.faces.stage-*
 /games/sc3jp.faces.new
 *.wav
+/games/*.stage-*
+/games/*.rollback
+/games/*.new
+*.sf3.new
+*.blood.new
+*.faces.new
+*.state.part

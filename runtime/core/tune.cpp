@@ -8,14 +8,16 @@
 #include "sf3.h"
 #include "tune.h"
 #include "text.h"
+#include "ui.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <sstream>
 
 Tune g_tune;
-static const struct { const char* name; int Tune::*v; int lo, hi; } all[] = {{"exp", &Tune::exp, 100, 300}, {"gold", &Tune::gold, 100, 300},
-    {"friends", &Tune::friends, 1, 3}, {"keep", &Tune::keep, 0, 1}, {"growth", &Tune::growth, 0, 1}, {"fix", &Tune::fix, 0, 1}};
+static const struct { const char* name; int Tune::*v; int lo, hi; } all[] = {{"exp", &Tune::exp, 100, 1000}, {"gold", &Tune::gold, 100, 300},
+    {"friends", &Tune::friends, 1, 3}, {"skill", &Tune::skill, 1, 3}, {"keep", &Tune::keep, 0, 1}, {"growth", &Tune::growth, 0, 1}, {"fix", &Tune::fix, 0, 1}, {"blood", &Tune::blood, 0, 1}};
 std::string tune_text() {
     std::string s;
     for (auto& a : all) s += (s.empty() ? "" : ",") + std::string(a.name) + "=" + std::to_string(g_tune.*a.v);
@@ -44,6 +46,25 @@ static const char kBernardSpeed[] = "\x03\x0F\x13\x17\x1A\x1C\x20\x25";     // s
 static const char kBernardDefense[] = "\x03\x0F\x17\x21\x29\x2F\x33\x3C";   // ... in the curve after this one, which tells it from the others
 static bool bernard(uint32_t at) { return curve(at, kBernardSpeed) && curve(at - 8, kBernardDefense); }
 
+// Weapon skill. X013 has just given an action's points, 1 to 5, to the one who acts, or to the one who struck back; the rest of what the
+// player chose is added here, before X014 looks whether the next level is reached. A level a time is raised, and 80 points lie between
+// two of them, so none is ever passed over. Before a promotion the game stops at 150, after it once 1000 is reached.
+static void train(uint32_t acts, int times) {   // where X013 keeps who acts; the points (+12), whom it is done to (+20) and whether that one struck back (+29) follow
+    auto ours = [](uint32_t who) { return who < 60 && (g_sf3_scenario > 2 || !ld8(sf3_at(0x06033BE0u) + who * 0xB0 + 0x97)); };      // 1 and 2: only whom the player moves
+    uint32_t who = ld32(acts);
+    if (!ours(who)) {
+        if (g_sf3_scenario == 1 || !ld8(acts + 29) || !ours(who = ld32(acts + 20))) return;      // scenario 1 gives nothing for striking back
+    }
+    const uint32_t u = sf3_at(0x06033BE0u) + who * 0xB0;
+    const int given = (int32_t)ld32(acts + 12), kind = item_get(ld16(u + AT_WORN)).kind, most = ld8(u + AT_CLASS) < 32 ? 150 : 1000;
+    for (uint32_t s = u + AT_SKILL; s < u + AT_SKILL + 16; s += 4) {
+        if (ld8(s) != kind) continue;
+        const int now = ld16(s + 2);
+        if (given > 0 && now < most) st16(s + 2, (uint32_t)std::min(now + given * (times - 1), most));
+        return;
+    }
+}
+
 bool tune_hook(SH2Context& c, uint32_t at) {
     const Tune& t = g_tune;
     uint32_t* r = c.r;
@@ -51,6 +72,7 @@ bool tune_hook(SH2Context& c, uint32_t at) {
     switch (at) {
     case 0x060807F0u:           // the experience of an action. It is added to a byte that may hold 99, and one level a time is raised
         if (t.exp > 100 && (int32_t)r[1] > 0) r[1] = (uint32_t)std::max((int)r[1], std::min((int)r[1] * t.exp / 100, 99));
+        if (t.skill > 1) train(r[8], t.skill);
         return true;
     case 0x060807A4u:           // the gold: the game's own limit for a battle's action
         if (t.gold > 100 && (int32_t)r[1] > 0) r[1] = (uint32_t)std::max((int)r[1], std::min((int)r[1] * t.gold / 100, 0x7FF4));
@@ -65,6 +87,16 @@ bool tune_hook(SH2Context& c, uint32_t at) {
     case 0x0604CFBEu: if (t.fix && curve(r[6], kGaroshHP)) r[1] = 0x79; if (t.fix && curve(r[6], kHaganeMP)) r[1] = 0x24; return true;    // and as the start of those after
     }
     return false;
+}
+
+// How strong the enemies are is kept in two flags. The game's own options (X018) write and read 0x11C as 1 and 0x11D as 2, so its names
+// go standard, stronger, very strong, perverse; but X012, which sets a battle up and chooses what the enemies do, takes 0x11D as 1 and 0x11C as 2,
+// and what the second name gives (attack +50%, defence +25%) is more than the third (attack +25%). This is so on all four discs. X012 asks
+// for the two nowhere else, so it is given the other one of them: nothing is written, and what is kept means the same to everybody.
+void tune_flag(SH2Context& c) {
+    if (!g_tune.fix || (c.r[4] | 1) != 0x11D) return;
+    const char* m = sh2_loaded_name(c.pr);
+    if (m && !std::strcmp(m, "X012")) c.r[4] ^= 1;
 }
 
 // ---- the party ------------------------------------------------------------------------------------------------
@@ -82,6 +114,15 @@ std::vector<int> party() {
     for (int k = 0; k < 3; ++k)                                              // the scenario's own hero's come first (4: the Premium Disc, all three armies)
         for (int i = 0, army = g_sf3_scenario > 3 ? k + 1 : (g_sf3_scenario + 2 - k) % 3 + 1; i < kUnitCount; ++i)
             if (party_army(i) == army && ld8(unit(i)) && ld16(unit(i) + 16) && ld8(unit(i) + 19)) v.push_back(i);
+    return v;
+}
+// The battle's program says whether there is one (as in turn.cpp). +0x99: stands on the field, which the fallen do not and who stayed
+// behind does not; sides 1 to 5 are the enemies', whom one of the heroes may be with for a battle.
+std::vector<int> party_field() {
+    std::vector<int> v;
+    const char* m = sh2_name_at(0x06056000u);
+    if (!m || std::strcmp(m, "X007")) return v;
+    for (int i : party()) if (const int side = ld8(unit(i) + 0x97); ld8(unit(i) + 0x99) && ld16(unit(i) + AT_HP) && (side < 1 || side > 5)) v.push_back(i);
     return v;
 }
 std::wstring party_name(int who) {
@@ -185,8 +226,9 @@ void unit_skill_set(int who, int slot, int points) {
         if (t[r] != who || t[r + 1] != unit_get(who, AT_CLASS)) continue;
         for (int k = 0; k < 4; ++k) if (t[r + 115 + k] == kind)
             for (int l = 0; l < 3; ++l) unit_put(who, AT_ART + k * 3 + l, 1, l < level ? t[r + 78 + k * 3 + l] : 0);
-        return;
+        break;
     }
+    unit_work_out(who);                         // the level with the weapon in hand adds to the attack
 }
 
 int item_count() { return g_sf3_scenario < 3 ? 256 : 300; }
@@ -226,6 +268,14 @@ void party_restore(const std::vector<uint8_t>& b) {
 
 std::wstring game_name(int of, int n) {         // the number of the message of each list's number 0
     static const uint32_t from[4][5] = {{0x348, 0x314, 0x4D5, 0x19A, 0x6EB}, {0x4FB, 0x4BE, 0x6B9, 0x19F, 0x782}, {0x51C, 0x4D2, 0x71B, 0x19F, 0x81B}, {0x40D, 0x3C0, 0x60C, 0x19F, 0x70C}};
-    std::wstring s = lang_message(from[g_sf3_scenario - 1][of] + (uint32_t)n);
+    const uint32_t first = from[g_sf3_scenario - 1][of];
+    if (g_ui) {
+        static std::map<uint32_t, std::wstring> had;
+        if (const auto at = had.find(first + n); at != had.end()) return at->second;
+        std::wstring s = disc_message(first + n);
+        if (s.find_first_not_of(L'?') == s.npos || s == L"未設定" || s == L"未定義" || s == L"Reserve") s.clear();
+        return had[first + n] = s;
+    }
+    std::wstring s = lang_message(first + (uint32_t)n);
     return s == L"？" || s == L"？？？" || s == L"未設定" || s == L"未定義" || s == L"Reserve" ? L"" : s;
 }

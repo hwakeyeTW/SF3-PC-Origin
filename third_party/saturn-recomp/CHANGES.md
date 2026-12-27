@@ -14,7 +14,7 @@
 - `cdrom.cpp`：音樂軌改為按軌判斷（同一個 BIN 可以同時有資料軌與音樂軌），支援 CUE 的 `PREGAP`。
 - `cdblock.cpp`：沒有自己答案的指令（`has_no_answer`）結束時一律回報目前的光碟狀態。問題是看 sfiii-native v0.9.7 的修正紀錄才知道的。
 - `sound.cpp`：聲音使用自己的時鐘，遊戲倍速時音樂與音效維持原速。
-- `machine.cpp`、`app/main.cpp`：接上本專案的視窗（`runtime/host/`）與 `--speed`。
+- `machine.cpp`、`app/main.cpp`：接上本專案的視窗（`runtime/host/`）與 `--speed`、`--enemy-speed`。
 - `onchip.cpp`：16 位元組 DMA 傳完整筆數；除法器以絕對值計算再補回正負號，溢位與 DVDNTUH/DVDNTUL 依硬體手冊。
 - `video.cpp`：每條掃描線把暫存器交給本專案的 GPU 繪圖。
 - `vdp1.cpp`：繪製、清除、CPU 寫入 framebuffer 時通知本專案的 GPU 繪圖；`video.cpp`：視窗畫面由本專案產生時不做軟體合成。
@@ -33,3 +33,21 @@
 - `vdp1.cpp`：CPU 直接寫進 framebuffer 的點，只有在畫面寬度以內的才交給我們的繪圖。遊戲把右側看不見的部分當暫存記憶體，寬畫面不能把它顯示出來。
 - `scsp.cpp`、`sound.cpp`、`host.h`：混音到輸出全程 32 位元浮點，不在 16 位元處截平，改由本專案的 `limiter.h` 在輸出前平滑壓低（音量先套用）；
   反向播放取樣時的內插改用正確的鄰點；還有聲音的聲道被停掉、換成別的聲音時在約 1 毫秒內收尾；起音途中放開時從同樣的響度接續；`--wav` 也經過同一個限制。
+- `state.cpp`：載入狀態後重新辨識記憶體裡的程式（`sh2_forget`）。
+- `cdrom.cpp`、`saturn.h`：`cdrom_keep` 在背景把映像檔讀進記憶體，記憶體不足時只預讀或歸還。
+- `cdblock.cpp`：讀資料的速度可提高（`sf3_disc`），播放途中改變也不會跳段。
+- `machine.cpp`、`main.cpp`：主 CPU 的速度可提高（`sf3_cpu`、`--cpu 百分比`）；`video.cpp`：環境變數 `SF3_FIELDS=檔案` 逐格記下畫面更新、所花時間、倍速與輪到誰。
+- `machine.cpp`：在 Windows 上副 CPU 改用同一條執行緒的 fiber，不再每次交接都喚醒另一條執行緒（有些戰鬥因此省下兩成時間，3 倍速才跟得上）；`smpc.cpp`：`smpc_held` 告訴倍速現在按著什麼。
+- `cdblock.cpp`：每個磁區傳完時告知分派核心（`sh2_arrived`），由此知道哪個程式載入到哪裡；`cdrom.cpp`：`cdrom_files` 列出光碟根目錄的檔案位置。
+- `cdrom.cpp`：`cdrom_give_room` 讓光碟上的檔案有更大的空間（位置放在光碟結尾之後），讀取當下可依條件換成另一份內容；`main.cpp`：啟動時載入 `games/*.blood`。
+- `scsp.cpp`：第三部的海浪聲（音高與音量都隨雜訊大幅跳動的那一種音源）改為每個取樣都用新的亂數，並隨浪的起落調整高頻，聽起來是海浪而不是沙沙聲；其他聲音不變。
+- `app/main.cpp`：新增 `--texture 0-2`（3D 模型的貼圖）。
+
+## 本 Fork 相對於 Origin v1.12.0 的變更
+
+以上保留 Origin 對 saturn-recomp 硬體層的既有修改；以下僅記本 Fork 相對於 [Origin v1.12.0](https://github.com/Chienlin1014/SF3-PC-Origin/tree/88195a2c425196c0db83cdb9f98777ce469c8f6e) 的新增或調整。
+
+- `runtime/src/app/main.cpp`、`runtime/src/machine/saturn.h`、`runtime/src/machine/machine.cpp`：原生程式接收 `--media Media.txt` 與配對的 `--game`；本機媒體模式不允許同時指定 `--cue`，仍保留明示 CUE 的診斷入口。本機可選重繪頭像與血雨造型只在配對的匯入資料有效時載入；切換作品時，待目前的備份記憶體與狀態檔寫入結束再接續啟動。
+- `runtime/src/machine/cdrom.cpp`、新增 `runtime/src/machine/local_media.inc`：由本機資料檔、WAV 音軌及媒體表提供原有 CD 讀取介面，不必重新開啟來源映像。驗證媒體表與 `.sf3` 配對，並核對重編暫存結果與既有磁區映射及匯入資料。保留 CUE 診斷路徑及其映像快取；明示診斷借片只覆寫指定的內容，保留其他目錄改寫及狀態檔所需的虛擬磁區範圍。
+- `runtime/src/machine/cdblock.cpp`、`runtime/src/sound/sound.cpp`：新增 CDDA 重複播放時的 FAD 追蹤，與送入 SCSP 的非靜音立體聲取樣計數；這與 [主機端 XAudio2 已提交取樣的計數](../../runtime/host/audio.cpp) 不同，皆不等於實際喇叭播放證明。
+- `runtime/src/app/main.cpp`、`runtime/src/machine/machine.cpp` 使用[共用 coverage 可用性檢查](../../runtime/include/saturn/coverage.h)。沒有函式覆蓋率計數器的原生 `.sf3` 建置，收到 `--coverage` 時明確回傳 2，[原生程式啟動流程](../../runtime/native/native.cpp) 會在此要求下略過遊戲載入；具有實際計數器的其他建置則在啟動及報告寫入時檢查計數資料是否可用。

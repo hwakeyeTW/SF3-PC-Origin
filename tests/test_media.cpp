@@ -19,6 +19,22 @@ void sat_note(const char*, ...) {}
 [[noreturn]] void sat_fatal(const char*, ...) { std::abort(); }
 [[noreturn]] void state_fail(const char*) { std::abort(); }
 
+static bool waiting;
+static std::vector<std::array<uint32_t, 3>> arrived;
+int sf3_disc() { return 1; }
+bool sf3_disc_waits() { return waiting; }
+void sh2_arrived(uint32_t fad, const uint8_t* data, uint32_t bytes) {
+    arrived.push_back({fad, bytes, data[0]});
+}
+
+// Substitute a tiny synthetic model file for the game's six files. Like
+// blood_disc(), reserve the same space even when there are no extra models.
+static bool give_room, alternate;
+static std::vector<uint8_t> model;
+void blood_disc() {
+    if (give_room) cdrom_give_room("/ATEST.BIN", 6144, model, [] { return alternate; });
+}
+
 static uint32_t overlay_fad;
 void lang_sector(uint32_t fad, uint8_t* data) {
     if (fad == overlay_fad) data[123] ^= 0x5a;
@@ -104,11 +120,93 @@ static int prepare_cdda(int argc, char** argv) {
     return 0;
 }
 
+static int controller_test(const std::string& cue, const std::string& manifest) {
+    uint32_t fad = 0, size = 0;
+    uint8_t raw[2352];
+    give_room = true;
+    CHECK(cdrom_open_media(manifest, 2));
+    cdrom_keep();
+    CHECK(!cdrom_kept() && g_kept.empty());
+    const uint32_t room = cdrom_leadout() + 150;
+    CHECK(cdrom_find("ATEST.BIN", &fad, &size) && fad == room && size == 6144);
+    CHECK(cdrom_read_disc(room, raw) && raw[16] == 98);
+    CHECK(cdrom_read_disc(room + 1, raw) && raw[16] == 0);
+    CHECK(!cdrom_read_disc(room + 3, raw));
+    model.assign(2049, 0x5A);
+    CHECK(cdrom_open_media(manifest, 2));
+    alternate = true;
+    CHECK(cdrom_find("ATEST.BIN", &fad, &size) && fad == room && size == 6144);
+    CHECK(cdrom_read_disc(room + 1, raw) && raw[16] == 0x5A && raw[17] == 0);
+    CHECK(read_image(g_disc, 248, raw) && raw[16] == 98); // unchanged Data
+    std::string error;
+    CHECK(cdrom_borrow(cue, "ZTEST.BIN=SUB/INNER.BIN", "", error));
+    CHECK(cdrom_find("ZTEST.BIN", &fad, &size) && fad == room + 3 && size == 37);
+    CHECK(cdrom_read_disc(fad, raw) && raw[16] == 99);
+    CHECK(cdrom_find("ATEST.BIN", &fad, &size) && fad == room && size == 6144);
+    CHECK(cdrom_read_disc(room, raw) && raw[16] == 0x5A);
+    CHECK(!cdrom_borrow(cue, "ZTEST.BIN,NO-SUCH-FILE", "", error));
+    CHECK(cdrom_find("ZTEST.BIN", &fad, &size) && fad == 172);
+    CHECK(cdrom_find("ATEST.BIN", &fad, &size) && fad == room);
+    CHECK(cdrom_open(cue));
+    CHECK(cdrom_find("ATEST.BIN", &fad, &size) && fad == room && size == 6144);
+    alternate = false;
+    CHECK(cdrom_read_disc(room, raw) && raw[16] == 98);
+    give_room = false;
+    CHECK(cdrom_open_media(manifest, 2));
+    CHECK(!cdrom_read_disc(room, raw));
+
+    // Full regular buffer: a short file still arrives, a movie still waits.
+    cd_init();
+    g_fad = 172;
+    for (int i = 0; i < kBlocks; ++i) CHECK(deliver_sector());
+    g_play_start = g_fad;
+    g_play_end = g_fad + kBlocks + 1;
+    CHECK(!deliver_sector() && g_more.size() == kMore);
+    --g_play_end;
+    g_fad = 173;
+    CHECK(deliver_sector() && g_more.size() == kMore - 1);
+    auto parts = save_cd_parts();
+    State extra;
+    cdmore_state(extra);
+    CHECK(extra.data.size() == sizeof(Block));
+    cd_init();
+    CHECK(load_cd_parts(parts));
+    extra.loading = true;
+    cdmore_state(extra);
+    CHECK(g_more.size() == kMore - 1 && g_part[0].size() == kBlocks + 1);
+    auto issue = [](uint16_t cmd, uint16_t offset = 0, uint16_t count = 0) {
+        cd_write(0x90018, cmd, 2);
+        cd_write(0x9001c, offset, 2);
+        cd_write(0x90020, 0, 2);
+        cd_write(0x90024, count, 2);
+    };
+    waiting = true;
+    issue(0x5100);
+    CHECK(cd_read(0x90024, 2) == 0);
+    waiting = false;
+    issue(0x5100);
+    CHECK(cd_read(0x90024, 2) == kBlocks + 1);
+    issue(0x6300, kBlocks - 1, 2);
+    for (int i = 0; i < 1025; ++i) cd_read(0x18000, 2);
+    issue(0x0600);
+    CHECK(arrived.size() == 2);
+    CHECK(arrived[0][0] == 172 && arrived[0][1] == 2048 && arrived[0][2] == 22);
+    CHECK(arrived[1][0] == 173 && arrived[1][1] == 2 && arrived[1][2] == 23);
+    CHECK(g_free.size() == 1 && g_more.size() == kMore);
+    std::puts("SC2 virtual room, diagnostic borrow, buffer, waits and arrivals OK");
+    return 0;
+}
+
 int main(int argc, char** argv) {
     uint32_t fad = 0;
     if (argc > 1 && std::string(argv[1]) == "--prepare-cdda") return prepare_cdda(argc, argv);
     CHECK(argc >= 4 && argc <= 7);
     std::string cue = argv[1], local = argv[2], game = argv[3];
+    if (cue == "--controller") return controller_test(local, game);
+    if (cue == "--recompile") {
+        CHECK(argc == 5);
+        return cdrom_validate_recompile(local, game, std::atoi(argv[4])) ? 0 : 2;
+    }
     CHECK(!imported::accepts(0, "GS-9188"));
     CHECK(!imported::accepts(0, ""));
     CHECK(imported::accepts(0, "GS-9175"));
@@ -118,7 +216,7 @@ int main(int argc, char** argv) {
     CHECK(imported::accepts(2, "GS-9203") && !imported::accepts(2, "6106979"));
     CHECK(imported::accepts(3, "6106979") && !imported::accepts(3, "GS-9203"));
     if (cue == "--publish" || cue == "--current" || cue == "--migrate" || cue == "--recover" ||
-        cue == "--publish-held" || cue == "--migrate-held" || cue == "--rollback-test") {
+        cue == "--pair-test" || cue == "--publish-held" || cue == "--migrate-held" || cue == "--rollback-test") {
         CHECK(argc == 5 || (cue == "--publish" && argc == 6));
         int selected = std::atoi(argv[4]);
         if (cue == "--publish") return imported::publish(local, selected, game, argc == 6 && std::string(argv[5]) == "replace") ? 0 : 2;
@@ -132,6 +230,25 @@ int main(int argc, char** argv) {
             CHECK(!(cue == "--publish-held" ? imported::publish(local, selected, game, true) :
                                              imported::migrate(local, selected)));
             CHECK(imported::current(local, selected) == dir + "/");
+            return 0;
+        }
+        if (cue == "--pair-test") {
+            {
+                imported::DirectoryHold held;
+                CHECK(held.open(imported::path(imported::root(local, selected))));
+                CHECK(!imported::recompile(local, selected, game));
+            }
+            CHECK(cdrom_validate_recompile(imported::root(local, selected), imported::stage(local, selected, game), selected+1));
+            for (int fail = 1; fail <= 4; ++fail) {
+                int moves = 0;
+                auto move = [&](const auto& a, const auto& b) {
+                    return ++moves != fail && MoveFileW(imported::path(a).c_str(), imported::path(b).c_str());
+                };
+                CHECK(!imported::recompile_with_move(local, selected, game, move));
+                CHECK(moves >= fail);
+                CHECK(!imported::current(local, selected).empty());
+            }
+            CHECK(imported::recompile(local, selected, game));
             return 0;
         }
         if (cue == "--rollback-test") {

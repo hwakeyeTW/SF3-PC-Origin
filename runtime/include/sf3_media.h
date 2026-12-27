@@ -38,3 +38,5 @@ inline bool matches(const Title& t, int scenario, std::string_view id, std::stri
 // and the sibling program's identity and SHA-256. No program is executed.
 const sf3_media::Title* cdrom_validate_media(const std::string& media, const std::string& game,
                                             int expected_scenario = 0);
+const sf3_media::Title* cdrom_validate_recompile(const std::string& live, const std::string& stage,
+                                                int expected_scenario);

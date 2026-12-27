@@ -3,10 +3,11 @@
     python converter/faces.py --local SCENARIO3/Media.txt PREMIUM/Media.txt OUT.faces
 --check-local compares a generated OUT.faces without writing anything.
 OUT is like lang/*.pic (pictures.py) with the file's new size behind the old one; nothing of it is to be given away."""
-import hashlib, json, os, re, struct, sys, zlib
+import json, os, struct, sys, zlib
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import image, media, portraits
+from say import say
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -28,75 +29,12 @@ def build_faces(op, read_sc3, read_pd):
     return b
 
 
-def imported_reader(manifest, game_id):
-    """Only the active stable or compatible legacy Data entries, by exact ISO names."""
-    manifest = Path(manifest).resolve()
-    generation = manifest.parent
-    root = generation.parent
-    product, version, _, _ = media.TITLES[game_id]
-    # Known Windows path segments are case-insensitive; the identity and
-    # ISO-relative Data map stay exact. Mixed stable/legacy pairs are valid
-    # only in the same installation and only when no stable root supersedes it.
-    stable = generation.name.casefold() == game_id.casefold() and root.name.casefold() == 'games'
-    if stable:
-        games = root
-    else:
-        games = root.parent.parent.parent
-    if (manifest.name.casefold() != 'media.txt' or not (stable or (
-            root.name.casefold() == version.casefold() and root.parent.name.casefold() == game_id.casefold() and
-            root.parent.parent.name.casefold() == 'imported' and games.name.casefold() == 'games' and
-            not media.present(games / game_id) and not media.present(games / (game_id + '.rollback')) and
-            re.fullmatch(r'[0-9a-f]{32}', generation.name) and
-            re.fullmatch(generation.name + r'(?:\r?\n)?', (root / 'current.txt').read_text(encoding='ascii'))))):
-        raise image.DiscError('重繪頭像需要目前有效的匯入資料')
-    lines = manifest.read_text(encoding='ascii').splitlines()
-    header = lines[0].split() if lines else []
-    if (len(header) != 7 or header[:3] != ['SF3MEDIA1', product, version] or lines[-1] != 'END' or
-            not re.fullmatch(r'[0-9a-f]{64}', header[-1])):
-        raise image.DiscError('重繪頭像的媒體身份不符')
-    program = generation / (game_id + '.sf3')
-    if program.resolve().parent != generation:
-        raise image.DiscError('匯入程式超出世代目錄')
-    with program.open('rb') as f:
-        if hashlib.file_digest(f, 'sha256').hexdigest() != header[-1]:
-            raise image.DiscError('匯入程式與媒體不符')
-    data_root = (generation / 'Data').resolve()
-    if not data_root.is_relative_to(generation):
-        raise image.DiscError('匯入檔案超出世代目錄')
-    files, seen = {}, set()
-    for line in lines[1:-1]:
-        if not line.startswith('D '):
-            continue
-        fields = line.split(maxsplit=3)
-        if len(fields) != 4 or not fields[3].startswith('Data/'):
-            raise image.DiscError('匯入檔案映射不完整')
-        name = fields[3][4:]      # ISO name, with the leading slash
-        parts = name[1:].split('/')
-        if (not name.startswith('/') or any(p in ('', '.', '..') for p in parts) or
-                '\\' in name or ':' in name or name.upper() in seen):
-            raise image.DiscError('匯入檔案名稱不合法')
-        seen.add(name.upper())
-        files[name] = (parts, int(fields[2]))
-    def read(path):
-        if path not in files:
-            raise image.DiscError('找不到重繪頭像所需匯入檔案：' + path)
-        parts, size = files[path]
-        target = data_root.joinpath(*parts).resolve()
-        if not target.is_relative_to(data_root) or target.stat().st_size != size or size < 0:
-            raise image.DiscError('重繪頭像的匯入檔案不完整')
-        b = target.read_bytes()
-        if len(b) != size:
-            raise image.DiscError('重繪頭像的匯入檔案讀取失敗')
-        return b
-    return read, games
-
-
 def local_readers(manifest3, manifestp):
-    a, root3 = imported_reader(manifest3, 'sc3jp')
-    p, rootp = imported_reader(manifestp, 'scpjp')
-    if root3 != rootp:
-        raise image.DiscError('兩片媒體必須屬於同一套匯入安裝')
-    return a, p
+    a = media.ImportedDisc(manifest3, ('sc3jp',))
+    p = media.ImportedDisc(manifestp, ('scpjp',))
+    if a.games != p.games:
+        raise image.DiscError(say('兩片媒體必須屬於同一套匯入安裝', '同じインストール先のディスクを選んでください'))
+    return a.read, p.read
 
 
 def local_faces(manifest3, manifestp, op):
@@ -173,8 +111,8 @@ def settings():
 def main(cue3, cuep, out):
     a, p = image.Disc(cue3), image.Disc(cuep)
     try:
-        if a.ident()[0] != 'GS-9203': raise image.DiscError('需要第三部的光碟')
-        if p.ident()[0] != '6106979': raise image.DiscError('這不是特典光碟（Premium Disc）')
+        if a.ident()[0] != 'GS-9203': raise image.DiscError(say('需要第三部的光碟', 'シナリオ3のディスクが必要です'))
+        if p.ident()[0] != '6106979': raise image.DiscError(say('這不是特典光碟（Premium Disc）', 'プレミアムディスクではありません'))
         data = build_faces(settings(), a.read, p.read)
     finally:
         a.f.close(); p.f.close()
@@ -201,5 +139,5 @@ if __name__ == '__main__':
             local_main(*sys.argv[2:], verify=sys.argv[1] == '--check-local')
         else:
             main(*sys.argv[1:])
-    except (image.DiscError, portraits.PortraitError, OSError, ValueError) as e:
+    except (image.DiscError, portraits.PortraitError, OSError, ValueError, struct.error) as e:
         sys.exit('ERROR ' + str(e))
