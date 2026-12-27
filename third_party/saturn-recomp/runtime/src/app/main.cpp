@@ -180,6 +180,7 @@ static int parse_args(SaturnConfig& cfg, bool& launcher, int argc, char** argv) 
         else if (!std::strcmp(a, "--interp-only")) g_sh2_interp_only = true;
         else if (!std::strcmp(a, "--gpu-shots") && more) { g_sf3_gpu_shots = true; g_sf3_gpu_scale = std::atoi(argv[++i]); }
         else if (!std::strcmp(a, "--gpu-hide") && more) g_sf3_gpu_hide = (int)std::strtol(argv[++i], nullptr, 16);
+        else if (!std::strcmp(a, "--texture") && more) g_sf3_texture = std::clamp(std::atoi(argv[++i]), 0, 2);
         else if (!std::strcmp(a, "--wide") && more) g_sf3_wide = std::clamp(std::atoi(argv[++i]), 0, 64);
         else if (!std::strcmp(a, "--lang") && more) { g_sf3_lang = std::atoi(argv[++i]); }
         else if (!std::strcmp(a, "--tune") && more) { if (!tune_set(argv[++i])) { std::fprintf(stderr, "--tune: exp=, gold=, friends=, keep=, growth=, fix=\n"); return 2; } }
@@ -188,7 +189,9 @@ static int parse_args(SaturnConfig& cfg, bool& launcher, int argc, char** argv) 
         else if (!std::strcmp(a, "--gpu-late-memory")) g_sf3_late_memory = true;
         else if (!std::strcmp(a, "--no-water-fix")) g_sf3_no_water = true;
         else if (!std::strcmp(a, "--gpu-soft-sprites")) g_sf3_soft_sprites = true;
+        else if (!std::strcmp(a, "--cpu") && more) sf3_force_cpu(std::atoi(argv[++i]));
         else if (!std::strcmp(a, "--speed") && more) sf3_force_speed(std::atoi(argv[++i]));
+        else if (!std::strcmp(a, "--enemy-speed") && more) sf3_force_enemy_speed(std::atoi(argv[++i]));
         else {
             std::fprintf(stderr, "usage: saturn --cue GAME.cue [--out DIR] [--headless] [--fullscreen] [--scale N] [--settings FILE]\n"
                                  "             [--vblanks N] [--starts N] [--trace] [--realtime] [--accurate-drive] [--input VBLANK:BUTTONS,...|@FILE]\n"
@@ -238,6 +241,10 @@ int main(int argc, char** argv) {
     if (cfg.media.empty() || (g_sf3_scenario == 3 && sf3_local_faces_ready(cfg.media)))
 #endif
         faces_load(exe_dir() + "games/" + g_sf3_game + ".faces");
+#ifdef SF3_NATIVE
+    if (cfg.media.empty() || (g_sf3_scenario == 2 && sf3_local_blood_ready(cfg.media)))
+#endif
+        blood_load(exe_dir() + "games/" + g_sf3_game + ".blood");
     if (!cfg.headless) sf3_host_start(cfg);
     if (cfg.media.empty() && cfg.cue.empty()) launcher = true;
     if (launcher && !cfg.headless) {

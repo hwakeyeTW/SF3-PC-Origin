@@ -10,13 +10,25 @@ extern const char* g_sf3_title;
 extern int g_sf3_scenario;           // 1 to 3
 uint32_t sf3_at(uint32_t place);           // where this disc has what scenario 3 has there (games/*.json, "memory")
 extern const char* g_sf3_game;        // its name here: sc3jp
+bool sf3_copies_wait();                     // copies to the display chip are due at the next vertical blank
+bool sf3_disc_waits();                      // ... from memory that the next file would be read or unpacked to
+void sh2_forget();                          // look anew for the converted programs in memory
+void sh2_arrived(uint32_t fad, const uint8_t* data, uint32_t bytes);    // the game has taken that much of a sector from the drive
 const char* sh2_loaded_name(uint32_t addr); // the converted program at an address now, or null
-int  sf3_speed();                           // percent the game runs at now
+const char* sh2_name_at(uint32_t addr);     // the same, also where nothing has run since a quick save was loaded
+int  sf3_cpu();                             // percent of the Saturn's pace the main CPU works at now
+int  sf3_disc();                            // times the drive's usual pace that it reads data at now
+void sf3_force_cpu(int percent);            // --cpu, for headless tests
+int  sf3_speed();                           // percent the game runs at now, made up anew at each field
+void sf3_repeat_waits(int speed);           // each field: a held button counts again after as long as on the Saturn
+void sf3_force_enemy_speed(int percent);    // --enemy-speed, for headless tests
+int  sf3_turn();                            // whose turn it is in a battle, the unit's number, or -1 (turn.cpp)
+bool sf3_enemy_turn();                      // an enemy has its turn, and nobody is talking
 void sf3_host_start(SaturnConfig& cfg);     // before anything else, with a window
 void sf3_force_speed(int percent);         // --speed, for headless tests
 void sf3_video_line(int line);              // the raster is at the start of a line of the picture
 extern bool g_sf3_gpu_shots;                // --gpu-shots SCALE: --shot's pictures by our renderer too, gpu-N.png
-extern int g_sf3_gpu_scale, g_sf3_gpu_hide;
+extern int g_sf3_gpu_scale, g_sf3_gpu_hide, g_sf3_texture;
 extern volatile int g_sf3_wide;             // the picture goes on this many dots at each side, of 320 across (--wide DOTS)
 const int kWide16x9 = 54;
 extern bool g_sf3_soft_sprites, g_sf3_no_water, g_sf3_late_memory;
@@ -26,6 +38,7 @@ void host_fatal(const char* what);
 int sf3_launcher();                         // runtime/native/launcher.cpp: the first window of the player's build
 bool sf3_start(const std::string& args);    // this program again
 void sf3_finish_switch();                 // after backup and state writers finish
+bool sf3_local_blood_ready(const std::string& media);
 bool sf3_local_faces_ready(const std::string& media);  // validated current 3/P local pair
 // The player's quick save: the whole machine in saves/quick/, apart from the saves the game makes itself (state.cpp).
 enum { QUICK_SAVE = 1, QUICK_LOAD, QUICK_LOAD_LAST };                                  // the last one: the one before the newest

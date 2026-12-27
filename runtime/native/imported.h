@@ -50,11 +50,12 @@ public:
     DirectoryHold(const DirectoryHold&) = delete;
     DirectoryHold& operator=(const DirectoryHold&) = delete;
     ~DirectoryHold() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
-    bool open(const fs::path& dir) {
+    bool open(const fs::path& dir, bool exclusive = false) {
         if (h != INVALID_HANDLE_VALUE) return false;
         // Attribute-only access does not establish the necessary Windows
         // share reservation; ask for directory-list access as well.
-        h = CreateFileW(dir.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        h = CreateFileW(dir.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | (exclusive ? DELETE : 0),
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
                         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
         return h != INVALID_HANDLE_VALUE;
     }
@@ -164,6 +165,49 @@ inline bool publish_with_move(const std::string& base, int selected, const std::
 }
 inline bool publish(const std::string& base, int selected, const std::string& id, bool replace = false) {
     return publish_with_move(base, selected, id, replace, move_directory);
+}
+
+// Recompile only the program and index. Hold the directory exclusively
+// against games or another publisher, and keep the original pair until
+// the new one has passed the same validation as a normal launch.
+template<class Move>
+inline bool recompile_with_move(const std::string& base, int selected, const std::string& id, Move move) {
+    const auto live = root(base, selected), fresh = stage(base, selected, id);
+    DirectoryHold lock;
+    if (fresh.empty() || !plain_directory(live) || !plain_directory(fresh) || !absent(rollback(base, selected)) ||
+        !lock.open(path(live), true) || validated_directory(live, selected).empty() ||
+        !cdrom_validate_recompile(live, fresh, selected + 1)) return false;
+    const std::string names[] = {std::string(sf3_media::by_scenario(selected + 1)->id) + ".sf3", "Media.txt"};
+    int saved = 0, installed = 0;
+    for (const auto& name : names) {
+        if (!move(live + "/" + name, fresh + "/old-" + name)) break;
+        ++saved;
+    }
+    if (saved == 2) for (const auto& name : names) {
+        if (!move(fresh + "/" + name, live + "/" + name)) break;
+        ++installed;
+    }
+    if (installed == 2 && !validated_directory(live, selected).empty()) {
+        for (const auto& name : names) DeleteFileW(path(fresh + "/old-" + name).c_str());
+        RemoveDirectoryW(path(fresh).c_str());
+        return true;
+    }
+    // Never replace an unexpected file on restore. Old files that cannot
+    // be restored (e.g. device failure) stay in the staging directory.
+    while (installed) {
+        const auto& name = names[--installed];
+        move(live + "/" + name, fresh + "/" + name);
+    }
+    while (saved) {
+        const auto& name = names[--saved];
+        move(fresh + "/old-" + name, live + "/" + name);
+    }
+    return false;
+}
+inline bool recompile(const std::string& base, int selected, const std::string& id) {
+    return recompile_with_move(base, selected, id, [](const auto& from, const auto& to) {
+        return MoveFileExW(path(from).c_str(), path(to).c_str(), MOVEFILE_WRITE_THROUGH) != FALSE;
+    });
 }
 
 inline std::string start_args(const std::string& base, int selected) {

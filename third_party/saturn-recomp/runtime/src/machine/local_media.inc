@@ -160,7 +160,8 @@ static bool data_path(std::string name, std::set<std::string>& names) {
     }
 }
 
-static bool load_media(const std::string& path, Image& im, const sf3_media::Title*& found, int expected_scenario = 0) {
+static bool load_media(const std::string& path, Image& im, const sf3_media::Title*& found, int expected_scenario = 0,
+                       const std::string& assets = {}) {
     std::string dir = path.substr(0, path.find_last_of("/\\") + 1);
     std::ifstream in(path);
     std::string line, tag, product, version, hash, junk;
@@ -175,6 +176,7 @@ static bool load_media(const std::string& path, Image& im, const sf3_media::Titl
     if (!title || (expected_scenario && expected_scenario != title->scenario) ||
         !matches_program(dir + title->id + ".sf3", hash, *title)) return false;
 
+    if (!assets.empty()) dir = assets + "/"; // recompile: only the program and manifest are staged
     im.local = std::make_unique<LocalMedia>();
     LocalMedia& media = *im.local;
     media.data_end = 150 + sectors;
@@ -234,4 +236,24 @@ const sf3_media::Title* cdrom_validate_media(const std::string& media, const std
     std::replace(sibling.begin(), sibling.end(), '\\', '/');
     std::replace(actual.begin(), actual.end(), '\\', '/');
     return sibling == actual ? title : nullptr;
+}
+
+// A local recompile changes only the program digest, never the sector map.
+// Compare the two manifests before using the staged pair with live assets.
+const sf3_media::Title* cdrom_validate_recompile(const std::string& live, const std::string& stage, int expected_scenario) {
+    if (live.empty() || stage.empty() || !sf3_media::by_scenario(expected_scenario)) return nullptr;
+    const std::string manifest = stage + "/Media.txt";
+    std::ifstream old(live + "/Media.txt", std::ios::binary), fresh(manifest, std::ios::binary);
+    std::string a, b;
+    if (!std::getline(old, a) || !std::getline(fresh, b)) return nullptr;
+    const size_t digest = a.rfind(' ') + 1;
+    if (!digest || digest + 64 > a.size() || a.size() != b.size() ||
+        a.compare(0, digest, b, 0, digest) || a.compare(digest + 64, std::string::npos, b, digest + 64)) return nullptr;
+    while (std::getline(old, a)) {
+        if (!std::getline(fresh, b) || a != b || old.eof() != fresh.eof()) return nullptr;
+    }
+    if (!old.eof() || old.bad() || fresh.peek() != EOF || fresh.bad()) return nullptr;
+    Image candidate;
+    const sf3_media::Title* title = nullptr;
+    return load_media(manifest, candidate, title, expected_scenario, live) ? title : nullptr;
 }

@@ -3,6 +3,7 @@ and ISO bytes outside file extents needed to reproduce CD block reads."""
 import binascii, hashlib, json, os, re, shutil, struct, wave
 from pathlib import Path
 from image import Disc, DiscError, text_of
+from say import say
 
 
 # The four supported settings are fixed; convert.py still checks the actual
@@ -89,34 +90,41 @@ def import_root(root, game_id):
     return root
 
 
+def program_digest(program, game_id):
+    """Check the native program identity and body CRC before pairing it."""
+    product, version, scenario, _ = TITLES[game_id]
+    with program.open('rb') as f:
+        magic = f.read(8)
+        crc, head, code, actual = struct.unpack('<4I', f.read(16))
+        check(magic == b'SF3NAT01' and head + code + 20 == program.stat().st_size and
+              head >= 4 and actual == scenario)
+        left = head - 4
+        for text in (product, version, expected_title(game_id), game_id):
+            want = text.encode()
+            n, = struct.unpack('<I', f.read(4))
+            check(n == len(want) and n <= left - 4 and f.read(n) == want)
+            left -= 4 + n
+        f.seek(0)
+        digest = hashlib.sha256(f.read(12))
+        actual_crc = 0
+        while block := f.read(65536):
+            digest.update(block)
+            actual_crc = binascii.crc32(block, actual_crc)
+        check(actual_crc == crc)
+        return digest.hexdigest()
+
+
 def verify_export(out, game_id):
     """Verify the completed exporter output before direct CLI publication.
     The Launcher also validates it with the actual C++ media reader."""
-    product, version, scenario, _ = TITLES[game_id]
+    product, version, _, _ = TITLES[game_id]
     try:
         lines = (out / 'Media.txt').read_text(encoding='ascii').splitlines()
         header = lines[0].split()
         check(len(header) == 7 and header[:3] == ['SF3MEDIA1', product, version] and lines[-1] == 'END')
         width, count = map(int, header[4:6])
         program = out / (game_id + '.sf3')
-        with program.open('rb') as f:
-            magic = f.read(8)
-            crc, head, code, actual = struct.unpack('<4I', f.read(16))
-            check(magic == b'SF3NAT01' and head + code + 20 == program.stat().st_size and
-                  head >= 4 and actual == scenario)
-            left = head - 4
-            for text in (product, version, expected_title(game_id), game_id):
-                want = text.encode()
-                n, = struct.unpack('<I', f.read(4))
-                check(n == len(want) and n <= left - 4 and f.read(n) == want)
-                left -= 4 + n
-            f.seek(0)
-            digest = hashlib.sha256(f.read(12))
-            actual_crc = 0
-            while block := f.read(65536):
-                digest.update(block)
-                actual_crc = binascii.crc32(block, actual_crc)
-            check(digest.hexdigest() == header[-1] and actual_crc == crc)
+        check(program_digest(program, game_id) == header[-1], '匯入程式與媒體不符')
         meta_size = (out / 'Meta.dat').stat().st_size
         check(width in (2048,2352) and count > 0)
         if width == 2352:
@@ -338,14 +346,19 @@ def export(cue, out, disc=None, game_id=None):
         f.write('\n'.join(lines) + '\nEND\n')
 
 
-def install(gamefile, cue, mode, root, convert, replace=False):
-    """A complete sibling stage is verified before a stable directory is
-    published. --stage leaves publication and cancellation to the Launcher."""
+def configured_title(gamefile):
     with open(gamefile, encoding='utf-8') as f:
         game = json.load(f)
     game_id = game['id']
     check(game_id in TITLES and (game.get('product'), game.get('version'), game.get('scenario'), game.get('sum')) ==
           TITLES[game_id] and game.get('title') == expected_title(game_id), '需要受支援的日版設定檔')
+    return game_id
+
+
+def install(gamefile, cue, mode, root, convert, replace=False):
+    """A complete sibling stage is verified before a stable directory is
+    published. --stage leaves publication and cancellation to the Launcher."""
+    game_id = configured_title(gamefile)
     root = import_root(root, game_id)
     back = root.with_name(root.name + '.rollback')
     check(not present(back), '已有保留的匯入備份，請先由作品選擇畫面確認')
@@ -380,3 +393,84 @@ def install(gamefile, cue, mode, root, convert, replace=False):
             raise
     finally:
         disc.f.close()
+
+
+class ImportedDisc:
+    """A read-only view of an active installation, with Disc's ISO names."""
+    def __init__(self, manifest, allowed):
+        manifest = Path(manifest).resolve()
+        self.root = root = manifest.parent
+        parent = root.parent
+        self.manifest = manifest.read_bytes()
+        lines = self.manifest.decode('ascii').splitlines()
+        header = lines[0].split() if lines else []
+        check(len(header) == 7 and header[0] == 'SF3MEDIA1' and lines[-1] == 'END' and
+              re.fullmatch('[0-9a-f]{64}', header[-1]), '匯入的媒體映射不完整')
+        self.game_id = next((k for k in allowed if tuple(header[1:3]) == TITLES[k][:2]), None)
+        check(self.game_id, say('匯入的媒體身份不符', '取り込んだディスクの種類が違います'))
+        game_id = self.game_id
+        # Windows may change the case of the path. Never use an older generation
+        # in preference to a stable directory or its interrupted replacement.
+        self.stable = root.name.casefold() == game_id and parent.name.casefold() == 'games'
+        self.games = games = parent if self.stable else parent.parent.parent.parent
+        check(manifest.name.casefold() == 'media.txt' and (self.stable or (
+            parent.name.casefold() == header[2].casefold() and parent.parent.name.casefold() == game_id and
+            parent.parent.parent.name.casefold() == 'imported' and games.name.casefold() == 'games' and
+            not present(games / game_id) and not present(games / (game_id + '.rollback')) and
+            re.fullmatch(r'[0-9a-f]{32}', root.name) and
+            re.fullmatch(root.name + r'(?:\r?\n)?', (parent / 'current.txt').read_text(encoding='ascii')))),
+            say('需要目前有效的匯入資料', '現在使用中の取り込みデータが必要です'))
+        program = root / (game_id + '.sf3')
+        check(program.resolve().parent == root and program_digest(program, game_id) == header[-1],
+              say('匯入程式與媒體不符', '変換したプログラムとディスクが一致しません'))
+        self.data = (root / 'Data').resolve()
+        check(self.data.is_relative_to(root), '匯入檔案超出作品目錄')
+        self.files, seen = {}, set()
+        for line in lines[1:-1]:
+            if not line.startswith('D '):
+                continue
+            fields = line.split(maxsplit=3)
+            check(len(fields) == 4 and fields[3].startswith('Data/'), '匯入檔案映射不完整')
+            name = fields[3][4:]
+            check(not any(part in ('', '.', '..') for part in name[1:].split('/')) and
+                  '\\' not in name and ':' not in name and name.upper() not in seen,
+                  '匯入檔案名稱不合法')
+            seen.add(name.upper())
+            self.files[name] = (int(fields[1])-150, int(fields[2]))
+
+    def ident(self):
+        return TITLES[self.game_id][:2]
+
+    def read(self, path):
+        if path not in self.files:
+            raise DiscError(say('缺少匯入檔案：', '取り込みファイルが見つかりません：') + path)
+        _, size = self.files[path]
+        target = (self.data / path[1:]).resolve()
+        check(target.is_relative_to(self.data) and target.stat().st_size == size and size >= 0,
+              '匯入檔案不完整')
+        data = target.read_bytes()
+        check(len(data) == size, '匯入檔案讀取失敗')
+        return data
+
+
+def recompile(gamefile, live, stage, convert):
+    """Stage only the new code and its binding. The Launcher owns publication."""
+    game_id = configured_title(gamefile)
+    live, stage = Path(live).absolute(), Path(stage).absolute()
+    check(not reparse(live) and stage.parent == live.parent and
+          re.fullmatch(game_id + r'\.stage-[0-9a-f]{32}', stage.name), '重編暫存目錄不符')
+    disc = ImportedDisc(live / 'Media.txt', (game_id,))
+    check(disc.stable and disc.root == live.resolve(), '請先移轉舊版匯入目錄')
+    verify_export(live, game_id)
+    stage.mkdir()
+    try:
+        program = stage / (game_id + '.sf3')
+        convert(gamefile, None, str(program), disc=disc)
+        check((live / 'Media.txt').read_bytes() == disc.manifest, '重編時匯入資料已變更')
+        digest = program_digest(program, game_id).encode('ascii')
+        old = disc.manifest.splitlines()[0].split()[-1]
+        (stage / 'Media.txt').write_bytes(disc.manifest.replace(old, digest, 1))
+        print('STAGED ' + stage.name.split('-')[-1], flush=True)
+    except Exception:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise

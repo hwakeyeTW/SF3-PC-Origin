@@ -18,6 +18,7 @@
 // SBL's CDC library; where the documents leave a value open, the choice is
 // noted here.
 #include "saturn.h"
+#include "sf3.h"
 #include "state.h"
 #include <cstring>
 #include <deque>
@@ -37,8 +38,14 @@ struct Filter {
     uint8_t mode, chan, smmask, cimask, fid, smval, cival, tru, fals;
 };
 
-static Block g_block[kBlocks];
-static std::vector<int> g_free;
+// SF3-PC-Origin: the game keeps up to eight files open and has the drive read ahead in each. On a Saturn it had taken most of
+// that out of the buffer again before the drive had read the rest. This drive is much faster: the 200 sectors filled up with
+// files whose turn had not come, the one being read could not end, and the game waited for good for a sector that was there. So
+// a read of no more than 200 sectors (a film is longer, and is paced by the buffer) has room of its own when they are full.
+static const int kMore = 8 * kBlocks;
+static Block g_block[kBlocks + kMore];
+static std::vector<int> g_free, g_more;         // of the 200, and of ours
+static void give_back(int b) { (b < kBlocks ? g_free : g_more).push_back(b); }
 static std::deque<int> g_part[kParts];
 static Filter g_filter[kFilters];
 static uint8_t g_cddev = 0xFF, g_lastbuf = 0xFF;
@@ -83,13 +90,15 @@ static bool g_root_known;                       // --accurate-drive: a directory
 static void reset_filter(int i) { g_filter[i] = Filter{0, 0xFFFFFFFFu, 0, 0, 0, 0, 0, 0, 0, (uint8_t)i, 0xFF}; }
 
 static void clear_part(int p) {
-    for (int b : g_part[p]) g_free.push_back(b);
+    for (int b : g_part[p]) give_back(b);
     g_part[p].clear();
 }
 
 static void reset_all() {
     g_free.clear();
     for (int i = kBlocks - 1; i >= 0; --i) g_free.push_back(i);
+    g_more.clear();
+    for (int i = kBlocks + kMore - 1; i >= kBlocks; --i) g_more.push_back(i);
     for (auto& p : g_part) p.clear();
     for (int i = 0; i < kFilters; ++i) reset_filter(i);
     g_cddev = 0xFF;
@@ -146,7 +155,7 @@ static void remove_blocks(int p, const std::vector<int>& bl) {
     auto& q = g_part[p];
     for (int b : bl)
         for (auto it = q.begin(); it != q.end(); ++it)
-            if (*it == b) { q.erase(it); g_free.push_back(b); break; }
+            if (*it == b) { q.erase(it); give_back(b); break; }
 }
 
 static int data_offset(const Block& b) {
@@ -174,8 +183,10 @@ static bool filter_pass(const Filter& f, const Block& b) {
 
 static bool deliver_sector() {
     g_is_cdrom = true;
-    if (g_free.empty()) { g_hirq |= BFUL; return false; }
-    int bi = g_free.back();
+    const bool ours = g_free.empty() && !g_more.empty() && g_play_end - g_play_start <= (uint32_t)kBlocks;
+    if (g_free.empty() && !ours) { g_hirq |= BFUL; return false; }
+    std::vector<int>& from = ours ? g_more : g_free;
+    int bi = from.back();
     Block& b = g_block[bi];
     if (!cdrom_read(g_fad, b.raw)) return false;
     b.fad = g_fad;
@@ -187,7 +198,7 @@ static bool deliver_sector() {
         if (filter_pass(g_filter[f], b)) {
             int p = g_filter[f].tru;
             if (p < kParts) {
-                g_free.pop_back();
+                from.pop_back();
                 g_part[p].push_back(bi);
                 g_lastbuf = (uint8_t)p;
             }
@@ -225,7 +236,7 @@ uint64_t cd_seek_ns(uint32_t from, uint32_t to, int rate, uint64_t* busy_ns) {
     return (uint64_t)((start + seek) * 1000000000ll / clock);
 }
 
-int cd_data_rate() { return g_cfg.accurate_drive ? 150 : 300; }
+int cd_data_rate() { return g_cfg.accurate_drive ? 150 : 300 * sf3_disc(); }
 
 void cd_tick() {
     uint64_t now = sat_now();
@@ -247,6 +258,8 @@ void cd_tick() {
     }
     if (g_status == ST_PLAY) {
         uint64_t rate = g_audio_play ? 75 : (uint64_t)cd_data_rate();
+        static uint64_t was = 300;              // SF3-PC-Origin: the pace can change while it reads
+        if (!g_audio_play && rate != was) { g_play_t0 = now - g_play_done * 1000000000ull / rate; was = rate; }
         uint64_t due = (now - g_play_t0) * rate / 1000000000ull;
         while (g_play_done < due && g_status == ST_PLAY) {
             if (g_fad >= g_play_end) { play_ended(); break; }
@@ -424,6 +437,11 @@ static void command() {
         g_hirq |= CMOK | ESEL;
         break;
     case 0x06:                                  // End Data Transfer
+        if (g_xfer == X_SECTORS && g_getlen == 2048)            // SF3-PC-Origin: which programs that brought into memory
+            for (size_t i = 0; i < g_xblocks.size() && i * 1024 < g_xcount; ++i) {
+                const Block& b = g_block[g_xblocks[i]];
+                sh2_arrived(b.fad, b.raw + data_offset(b), std::min<uint32_t>(2048, (uint32_t)(g_xcount - i * 1024) * 2));
+            }
         if (g_xfer == X_NONE && !g_xcount) answer(status_hi() | 0xFF, 0xFFFF, 0, 0);
         else answer((uint16_t)(status_hi() | (g_xcount >> 16 & 0xFF)), (uint16_t)g_xcount, 0, 0);
         if (g_xfer == X_SECTORS && g_xdelete) { remove_blocks(g_xpart, g_xblocks); g_hirq |= EHST; }
@@ -521,8 +539,12 @@ static void command() {
         answer(status_hi(), 0, 0, 0); g_hirq |= CMOK | ESEL;
         break;
     }
-    case 0x50: answer(status_hi(), (uint16_t)g_free.size(), 0x1800, kBlocks); g_hirq |= CMOK; break;
-    case 0x51: answer(status_hi(), 0, 0, (uint16_t)(f < kParts ? g_part[f].size() : 0)); g_hirq |= CMOK; break;
+    case 0x50:                                  // SF3-PC-Origin: "none" only when the drive waits: the game asks for nothing more then
+        answer(status_hi(), (uint16_t)(g_free.empty() && !g_more.empty() && (g_status != ST_PLAY || g_play_end - g_play_start <= (uint32_t)kBlocks) ? 1 : g_free.size()), 0x1800, kBlocks);
+        g_hirq |= CMOK;
+        break;
+    case 0x51:                                  // SF3-PC-Origin: none yet while the last file's colours wait to be copied
+        answer(status_hi(), 0, 0, (uint16_t)(f < kParts && !sf3_disc_waits() ? g_part[f].size() : 0)); g_hirq |= CMOK; break;
     case 0x52: {                                // Calculate Actual Size (words)
         g_calcsize = 0;
         for (int b : pick(f, cr2, cr4)) { (void)b; g_calcsize += g_getlen / 2; }
@@ -671,9 +693,15 @@ void cd_write(uint32_t off, uint32_t v, int size) {
 }
 
 void cdblock_state(State& s) {
-    s(g_block);
+    s.raw(g_block, sizeof(Block) * kBlocks);
     s.vec(g_free);
     for (auto& p : g_part) s.deq(p);
+    if (s.loading) {                            // ours: those no part has, in an order of their own
+        std::vector<bool> used(kBlocks + kMore);
+        for (auto& p : g_part) for (int b : p) { if (b < 0 || b >= kBlocks + kMore) state_fail("a sector that is not there"); used[b] = true; }
+        g_more.clear();
+        for (int i = kBlocks + kMore - 1; i >= kBlocks; --i) if (!used[i]) g_more.push_back(i);
+    }
     s(g_filter), s(g_cddev), s(g_lastbuf);
     s(g_hirq), s(g_hmask), s(g_cr), s(g_out), s(g_cmd_busy), s(g_next_peri);
     s(g_status), s(g_fad), s(g_play_end), s(g_play_start), s(g_repeat), s(g_repeat_left), s(g_audio_play);
@@ -688,6 +716,9 @@ void cdblock_state(State& s) {
     for (auto& f : g_dir) s(f.fad), s(f.size), s(f.attr), s(f.fn), s.str(f.name);
 }
 
+void cdmore_state(State& s) {                   // SF3-PC-Origin: the sectors in our own room; after cdblock_state
+    for (auto& p : g_part) for (int b : p) if (b >= kBlocks) s(g_block[b]);
+}
 void cddrive_state(State& s) { s(g_seek_from), s(g_seek_until); }
 void cdfs_state(State& s) { s(g_fs_done), s(g_root_known); }
 void cdpos_state(State& s) { s(g_is_cdrom), s(g_cdrom_clear_at), s(g_fs_data_at); }

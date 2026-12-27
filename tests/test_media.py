@@ -294,6 +294,12 @@ def generations(exe, folder, source, game_id):
     command('--publish', new, replace=True)
     assert not back.exists() and not stage.exists() and marker.read_bytes()==old_pointer
     current(root.as_posix() + '/')
+    stage.mkdir()
+    for file in (root / 'Media.txt', *root.glob('*.sf3')):
+        shutil.copy2(file, stage)
+    command('--pair-test', new)
+    assert not stage.exists()
+    current(root.as_posix() + '/')
     # A process interrupted between renames can be recovered, only from its
     # fixed verified rollback, never arbitrarily from legacy or stage.
     root.rename(back)
@@ -325,6 +331,22 @@ def synthetic(exe, folder, raw, game_id):
     media.export(cue, out)
     manifest = out / 'Media.txt'
     compare(exe, cue, manifest)
+    if game_id == 'sc2jp':
+        subprocess.run([exe, '--controller', cue, manifest], check=True)
+    # A local recompile stages only the new pair. The live folder supplies
+    # every payload and the map may differ only in the sibling program SHA.
+    stage = folder / 'pair'
+    stage.mkdir()
+    staged = stage / 'Media.txt'
+    shutil.copy2(sf3, stage / sf3.name)
+    shutil.copy2(manifest, staged)
+    command = [exe, '--recompile', out, stage, str(setting(game_id)['scenario'])]
+    subprocess.run(command, check=True)
+    staged.write_bytes(manifest.read_bytes().replace(b'T 1 ', b'T 01 ', 1))
+    assert subprocess.run(command).returncode == 2
+    shutil.copy2(manifest, staged)
+    (stage / sf3.name).write_bytes(b'invalid')
+    assert subprocess.run(command).returncode == 2
     generations(exe, folder, out, game_id)
     for path in (sf3, out / 'Data/ZTEST.BIN', next(out.glob('*.wav'))):
         old = path.read_bytes()

@@ -8,18 +8,31 @@ struct SH2Context;
 struct Tune {                   // as the disc has it; the window takes the player's choice from settings.ini
     int exp = 100, gold = 100;  // percent of what an action in battle gives
     int friends = 1;            // times the points two allies get for helping each other
+    int skill = 1;              // times the points an action in battle gives to the skill with the weapon
     int keep = 0;               // 1: a failed roll at the highest friendship takes nothing away
     int growth = 0;             // 1: a level gives the most the original could roll
-    int fix = 0;                // 1: the wrong numbers in Garosh's and Bernard's growth are put right
+    int blood = 0;              // 1: scenario 2's temple battle asks whether the Blood Rain force are enemies (blood.cpp)
+    int fix = 0;                // 1: the wrong numbers in Garosh's and Bernard's growth are put right, and the order of the enemies' strengths
 };
 extern Tune g_tune;
 bool tune_set(const std::string& list);         // "exp=200,growth=1"; false: something in it is unknown
 std::string tune_text();                        // the same, of all there is
 bool tune_hook(SH2Context& c, uint32_t at);
+void tune_flag(SH2Context& c);                  // a program asks whether the flag in r4 is set
+bool blood_enter(SH2Context& c, uint32_t at);   // blood.cpp: before the instruction, as sh2_enter
+bool blood_hook(SH2Context& c, uint32_t at);    // after it, as sh2_hook
+bool blood_step(SH2Context& c);                 // true: c.pc was one of our own places, and is not now
+uint32_t voice_clears();                        // voice.cpp: where the game clears the table of what runs each field
+bool voice_end(SH2Context& c);                  // there: a voice still speaking is stopped first
+bool voice_step(SH2Context& c);                 // as blood_step
+void blood_load(const std::string& path);       // what converter/blood.py made
+int  blood_talk(uint32_t msg);                  // which of our lines a message's number stands for, or -1
+extern const char* const kBloodTalk[2][9];      // in Chinese and in Japanese
 
 // The party as the game keeps it, which is what it saves. Only while the game does not run.
 enum Stat { S_LEVEL, S_EXP, S_HP_MAX, S_HP, S_MP_MAX, S_MP, S_ATTACK, S_DEFENSE, S_SPEED, S_MOVE, S_LUCK, S_COUNT };
 std::vector<int> party();                       // who has joined, army by army; empty: no game is going on
+std::vector<int> party_field();                 // those of them who stand on the field of a battle; empty also outside of one
 int  party_army(int who);                       // 1 to 3
 std::wstring party_name(int who);
 int  party_get(int who, int stat);              // without what is worn
@@ -54,4 +67,4 @@ void party_gold_set(int v);
 std::vector<uint8_t> party_copy();              // everybody, their friendship and the gold, to put back
 void party_restore(const std::vector<uint8_t>& b);
 enum NameOf { N_ITEM, N_SPELL, N_ART, N_CLASS, N_WEAPON };
-std::wstring game_name(int of, int n);          // in Chinese; empty: it has none
+std::wstring game_name(int of, int n);          // in the language of our windows; empty: it has none
