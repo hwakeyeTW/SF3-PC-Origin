@@ -17,7 +17,7 @@ std::string exe_dir() {
 }
 namespace {
 const std::string latest = "https://api.github.com/repos/hwakeyeTW/SF3-PC-Origin/releases/latest";
-const std::string asset = "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/fork-v1.0.1/SF3-PC-Origin_fork-v1.0.1.zip";
+const std::string asset = "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/hwakeye-mod-v1.0.1/SF3-PC-Origin-hwakeye-mod-v1.0.1.zip";
 
 // Fixture-owned paths only; Windows paths cannot contain literal double quotes.
 bool unpack(const wchar_t* python, const wchar_t* script, const fs::path& zip, const fs::path& to) {
@@ -41,10 +41,14 @@ bool policy() {
     check(update_request_allowed(asset), true, "asset");
     for (const auto& url : std::vector<std::string>{
         latest + "?x=1", asset + "?x=1", "http" + asset.substr(5),
-        "https://github.com/Chienlin1014/SF3-PC-Origin/releases/download/fork-v1.0.1/SF3-PC-Origin_fork-v1.0.1.zip",
+        "https://github.com/Chienlin1014/SF3-PC-Origin/releases/download/hwakeye-mod-v1.0.1/SF3-PC-Origin-hwakeye-mod-v1.0.1.zip",
         "https://release-assets.githubusercontent.com/path?sig=abc",
-        "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/fork-v01.0.1/SF3-PC-Origin_fork-v01.0.1.zip",
-        "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/fork-v1.0.1/SF3-PC-Origin_fork-v1.0.2.zip"})
+        "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/hwakeye-mod-v01.0.1/SF3-PC-Origin-hwakeye-mod-v01.0.1.zip",
+        "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/hwakeye-mod-v1.0.1/SF3-PC-Origin-hwakeye-mod-v1.0.2.zip",
+        "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/fork-v1.0.1/SF3-PC-Origin_fork-v1.0.1.zip",
+        "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/hwakeye-mod-v1.0.1/SF3-PC-Origin_fork-v1.0.1.zip",
+        "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/hwakeye-mod-v1.0.1/SF3-PC-Origin_hwakeye-mod-v1.0.1.zip",
+        "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/fork-v1.0.1/SF3-PC-Origin-hwakeye-mod-v1.0.1.zip"})
         check(update_request_allowed(url), false, url);
     const std::string cdn="https://release-assets.githubusercontent.com/path?sig=a%2Bb&expires=123";
     check(update_redirect_allowed(asset,cdn),true,"approved CDN");

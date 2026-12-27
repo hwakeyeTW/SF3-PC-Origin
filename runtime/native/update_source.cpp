@@ -15,7 +15,10 @@
 namespace {
 constexpr std::string_view kLatest = "https://api.github.com/repos/hwakeyeTW/SF3-PC-Origin/releases/latest";
 constexpr std::string_view kFiles = "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/";
-constexpr std::string_view kTagPrefix = "fork-v";
+// Parse both fields from the shipped tag; the packager also checks this full literal.
+constexpr std::string_view kInstalledTag = SF3_TAG;
+constexpr auto kTagPrefix = kInstalledTag.substr(0, sizeof(SF3_TAG_PREFIX) - 1);
+constexpr auto kInstalledVersion = kInstalledTag.substr(kTagPrefix.size());
 constexpr size_t kMeta = 4u << 20;
 constexpr size_t kMost = 200u << 20;
 constexpr size_t kLocation = 16384;
@@ -168,7 +171,7 @@ bool version(std::string_view s, Version& out) {
     return true;
 }
 std::string tag(std::string_view v) { return std::string(kTagPrefix) + std::string(v); }
-std::string asset(std::string_view v) { return "SF3-PC-Origin_" + tag(v) + ".zip"; }
+std::string asset(std::string_view v) { return SF3_ASSET_PREFIX + tag(v) + ".zip"; }
 std::string download(std::string_view v) { return std::string(kFiles) + tag(v) + "/" + asset(v); }
 bool qualified(const Release& r, Version& v) {
     return version(r.version, v) && r.url == download(r.version) && r.size && r.size <= kMost &&
@@ -289,7 +292,7 @@ bool update_redirect_allowed(const std::string& original, const std::string& nex
 
 bool update_release_allowed(const Release& r) {
     Version installed{}, released{};
-    return version(SF3_VERSION, installed) && qualified(r, released) && released > installed;
+    return version(kInstalledVersion, installed) && qualified(r, released) && released > installed;
 }
 int update_look(const UpdateWork& work, Release& release) {
     release = {};
@@ -316,7 +319,7 @@ int update_look(const UpdateWork& work, Release& release) {
     const Json* entries = j.field("assets", Kind::Array);
     Version installed{}, released{};
     if (!name || !name->s.starts_with(kTagPrefix) || !entries || !j.field("draft", Kind::False) || !j.field("prerelease", Kind::False) ||
-        (body && body->kind != Kind::Null && body->kind != Kind::String) || !version(SF3_VERSION, installed)) return UPDATE_FAILED;
+        (body && body->kind != Kind::Null && body->kind != Kind::String) || !version(kInstalledVersion, installed)) return UPDATE_FAILED;
     Release n;
     n.version = name->s.substr(kTagPrefix.size());
     if (!version(n.version, released)) return UPDATE_FAILED;

@@ -6,7 +6,7 @@ python -X utf8 tests/update.py build/update-tests-d/update_tool.exe
 Offline adapter: same updater core, fabricated HTTPS response bytes and process-ready callback,
 never a real download or simulated EXE launch. After packaging, also validate the actual ZIP
 with the installed updater's Python extractor (not a real online upgrade):
-python -X utf8 tests/update.py build/update-tests-d/update_tool.exe --package-zip dist/SF3-PC-Origin_fork-v1.0.0.zip --package-dir dist/SF3-PC-Origin --installed-dir dist/SF3-PC-Origin
+python -X utf8 tests/update.py build/update-tests-d/update_tool.exe --package-zip dist/SF3-PC-Origin-hwakeye-mod-v1.0.0.zip --package-dir dist/SF3-PC-Origin --installed-dir dist/SF3-PC-Origin
 Use clean, isolated release packages, not your everyday game installation.
 """
 import argparse
@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = 'SF3-PC-Origin.exe'
-TAG = 'fork-v1.0.1'    # the installed, actual build is v1.0.0
+TAG = 'hwakeye-mod-v1.0.1'    # the installed, actual build is v1.0.0
 PREFIX = 'SF3-PC-Origin/'
 # Enumerate the expected release contract independently of extractor implementation.
 DOCS = ('使用說明.txt', '安裝說明.txt', '使い方.txt', 'インストールガイド.txt', '授權.txt', 'ライセンス.txt')
@@ -79,7 +79,7 @@ def zip_fixture(extra=(), omit=(), symlink=False):
 
 
 def case(tool, mode='success', expect=2, extra=(), omit=(), tag=TAG, fields=None,
-         mutate_asset=None, raw=None, symlink=False, retry=False, flags=None):
+         mutate_asset=None, raw=None, symlink=False, retry=False, flags=None, asset_name=None, download_tag=None):
     global CASES
     data, names = zip_fixture(extra, omit, symlink)
     with tempfile.TemporaryDirectory(prefix='update 測試 ') as temp:
@@ -92,8 +92,9 @@ def case(tool, mode='success', expect=2, extra=(), omit=(), tag=TAG, fields=None
         for n in [*player, '.update-fixture', *replaced]:
             (root/n).parent.mkdir(parents=True,exist_ok=True)
             (root/n).write_bytes(b'old')
-        name = 'SF3-PC-Origin_' + tag + '.zip'
-        url = 'https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/' + tag + '/' + name
+        name = asset_name if asset_name is not None else 'SF3-PC-Origin-' + tag + '.zip'
+        url_tag = download_tag if download_tag is not None else tag
+        url = 'https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/' + url_tag + '/' + name
         asset = dict(name=name,digest='sha256:'+hashlib.sha256(data).hexdigest(),browser_download_url=url,size=len(data))
         if mutate_asset: mutate_asset(asset)
         meta = dict(tag_name=tag,draft=False,prerelease=False,assets=[asset],body=None)
@@ -207,6 +208,7 @@ def journal_cases(tool):
 
 def check_package(package_zip, package_dir, installed_dir):
     # Compare the complete, clean generated package and zipped files (not a game installation).
+    assert package_zip.name == 'SF3-PC-Origin-hwakeye-mod-v1.0.0.zip', 'unexpected release asset name'
     with zipfile.ZipFile(package_zip) as z:
         files = [i for i in z.infolist() if not i.is_dir()]
         assert all(i.filename.startswith(PREFIX) for i in files)
@@ -250,19 +252,31 @@ def main():
     c('policy',0)             # only pure URL rules
     c(expect=0)
     c('look',0,flags='1.0.1 0 0')
-    for tag in ('v1.12.0','fork-v1.0.1-alpha','fork-v01.0.1','fork-v1.0','fork-v1.0.1 ',
-                'fork-v4294967296.0.0','fork-v1.-1.1','fork-v1.0.1.0'):
+    for tag in ('v1.12.0','hwakeye-mod-v1.0.1-alpha','hwakeye-mod-v01.0.1','hwakeye-mod-v1.0','hwakeye-mod-v1.0.1 ',
+                'hwakeye-mod-v4294967296.0.0','hwakeye-mod-v1.-1.1','hwakeye-mod-v1.0.1.0'):
         c(expect=4,tag=tag)
-    c(expect=3,tag='fork-v1.0.0')
-    c(expect=7,tag='fork-v0.99.9')
-    c('look',0,tag='fork-v1.1.0',flags='1.1.0 0 0')
+    c(expect=3,tag='hwakeye-mod-v1.0.0')
+    c(expect=7,tag='hwakeye-mod-v0.99.9')
+    c('look',0,tag='hwakeye-mod-v1.1.0',flags='1.1.0 0 0')
     # Release qualification and the persistent journal use the same INT_MAX
     # component limit. Exercise both a complete transaction and crash recovery.
-    c(expect=0,tag='fork-v2147483647.0.0')
-    c('interrupt',9,tag='fork-v2147483647.2147483647.2147483647')
+    c(expect=0,tag='hwakeye-mod-v2147483647.0.0')
+    c('interrupt',9,tag='hwakeye-mod-v2147483647.2147483647.2147483647')
     for component in ('2147483648','4294967295'):
-        for tag in (f'fork-v{component}.0.0',f'fork-v1.{component}.0',f'fork-v1.0.{component}'):
+        for tag in (f'hwakeye-mod-v{component}.0.0',f'hwakeye-mod-v1.{component}.0',f'hwakeye-mod-v1.0.{component}'):
             c(expect=4,tag=tag)  # no download, no staging, no player changes
+    # Match the release tag, filename, and URL as a single identity. The old
+    # unpublished channel must never be eligible, even for a newer number.
+    old_tag = 'fork-v1.0.1'
+    old_name = 'SF3-PC-Origin_fork-v1.0.1.zip'
+    new_name = 'SF3-PC-Origin-hwakeye-mod-v1.0.1.zip'
+    c(expect=4,tag=old_tag,asset_name=old_name)
+    c(expect=4,tag=old_tag,asset_name=new_name)
+    c(expect=4,asset_name=old_name)
+    c(expect=4,asset_name='SF3-PC-Origin_hwakeye-mod-v1.0.1.zip')
+    c(expect=4,asset_name='SF3-PC-Origin-hwakeye-mod-v1.0.2.zip')
+    c(expect=4,asset_name=new_name,download_tag=old_tag)
+    c(expect=4,asset_name=new_name,download_tag='hwakeye-mod-v1.0.2')
     c('no-release',5); c('no-release-with-body',4)
     c('check-cancel',6); c('check-fail',4)
     for fields in (lambda m:m.update(prerelease=True),lambda m:m.update(draft=True),
@@ -275,8 +289,8 @@ def main():
         c(expect=4,fields=fields)
     for raw in (
         lambda m:raw_json(m,lambda s:'['+s+']'),
-        lambda m:raw_json(m,lambda s:s[:-1]+', "tag_name":"fork-v1.0.1"}'),
-        lambda m:raw_json(m,lambda s:s[:-1]+', "tag_nam\\u0065":"fork-v1.0.1"}'),
+        lambda m:raw_json(m,lambda s:s[:-1]+', "tag_name":"hwakeye-mod-v1.0.1"}'),
+        lambda m:raw_json(m,lambda s:s[:-1]+', "tag_nam\\u0065":"hwakeye-mod-v1.0.1"}'),
         lambda m:raw_json(m,lambda s:s.replace('"size":','"size":1, "size":',1)),
         lambda m:raw_json(m,lambda s:s.replace('"body": null','"body": "\\ud800"')),
         lambda m:raw_json(m,lambda s:s+' garbage'),
