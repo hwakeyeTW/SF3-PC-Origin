@@ -29,6 +29,7 @@
 // entry on a fresh host stack: the old program's C++ frames do not pile up
 // under the new one.
 #include "saturn.h"
+#include "saturn/coverage.h"
 #include "sf3.h"
 #include "modem.h"
 #include "host.h"
@@ -37,6 +38,13 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -345,7 +353,17 @@ void sh2_slave_waits();
 bool sh2_slave_known();
 static int g_slave_polls;
 
+#ifdef _WIN32
+// SF3-PC-Origin: two fibers of one thread. The CPUs take turns thousands of times a second, and waking another thread
+// each time took a fifth of all the time in some battles.
+static void* g_fiber[2];
+#endif
 static void give(int to) {          // hand the CPU over and wait until it comes back
+#ifdef _WIN32
+    g_turn = to;
+    SwitchToFiber(g_fiber[to]);
+    return;
+#endif
     std::unique_lock<std::mutex> lk(g_mu);
     g_turn = to;
     g_cv.notify_all();
@@ -365,10 +383,12 @@ static void to_master() {
 }
 
 static void slave_main() {
+#ifndef _WIN32
     {
         std::unique_lock<std::mutex> lk(g_mu);
         g_cv.wait(lk, [] { return g_turn == 1; });
     }
+#endif
     g_cpu = &g_slave;
     for (;;) {
         try {
@@ -447,7 +467,13 @@ void state_drop_slave() {
 static void slave_thread() {
     if (g_slave_thread) return;
     g_slave_thread = true;
+#ifdef _WIN32
+    g_fiber[0] = ConvertThreadToFiber(nullptr);
+    g_fiber[1] = CreateFiberEx(0, 8 << 20, 0, [](void*) { slave_main(); }, nullptr);
+    if (!g_fiber[0] || !g_fiber[1]) sat_fatal("no room for the slave");
+#else
     std::thread(slave_main).detach();
+#endif
 }
 
 // SF3-PC-Origin: a state was loaded. The slave's own thread takes it up where it was, at the slave's next turn.
@@ -511,6 +537,10 @@ void machine_state(State& s) {
 // Written whole and then renamed over the last, so a reader never sees half a file.
 static void write_coverage(const std::string& path) {
     if (path.empty()) return;
+    if (!sh2_coverage_available(g_sh2_modules, g_sh2_nmodules)) {
+        sat_note("coverage: function coverage counters unavailable");
+        return;
+    }
     std::string part = path + ".part";
     FILE* f = std::fopen(part.c_str(), "w");
     if (!f) { sat_note("coverage: cannot write %s", part.c_str()); return; }
@@ -577,7 +607,7 @@ void sh2_poll(SH2Context& c) {
     g_poll_ring[g_poll_pos++ % 4096] = __builtin_return_address(0);
     uint64_t& ps = g_poll_ps;
     // a wide picture gives the game more to work out; it must not run slower for that
-    ps += (uint64_t)spent * kPsPerCycle * (g_sf3_wide ? 7 : 8) / 8;
+    ps += (uint64_t)spent * kPsPerCycle * (g_sf3_wide ? 7 : 8) / 8 * 100 / sf3_cpu();
     g_vtime += ps / 1000;
     ps %= 1000;
     master_poll_devices();
@@ -636,11 +666,16 @@ void sh2_call_unknown(SH2Context& c, uint32_t addr) {
 void sh2_program_start(SH2Context& c, uint32_t addr) {
     if (c.cpu != 0) sat_fatal("the slave started a program at %08X", addr);
     ++g_starts;
+    smpc_reset();
     sat_note("program start %d at %08X (r4 %08X, r5 %08X)", g_starts, addr, c.r[4], c.r[5]);
     throw ProgramStart{addr};
 }
 
 int saturn_main(const SaturnConfig& cfg) {
+    if (!cfg.coverage.empty() && !sh2_coverage_available(g_sh2_modules, g_sh2_nmodules)) {
+        std::fprintf(stderr, "--coverage requires recompiled function coverage counters.\n");
+        return 2;
+    }
     g_cfg = cfg;
     g_t0 = std::chrono::steady_clock::now();
     mmio_watch(cfg.watch_lo, cfg.watch_hi);
@@ -654,7 +689,16 @@ int saturn_main(const SaturnConfig& cfg) {
     parse_writes(cfg.writes);
     parse_cheats(cfg.cheats);
     parse_keep(cfg.progress_keep);
-    if (!cdrom_open(cfg.cue)) { std::fprintf(stderr, "cannot open the disc %s\n", cfg.cue.c_str()); return 2; }
+    if (!cfg.media.empty()) {
+        if (!cdrom_open_media(cfg.media, g_sf3_scenario)) {
+            std::fprintf(stderr, "Cannot open imported media. Import the disc again.\n");
+            if (!cfg.headless) host_fatal("無法開啟匯入的檔案，請重新轉換這部作品。");
+            return 2;
+        }
+    } else {
+        if (!cdrom_open(cfg.cue)) { std::fprintf(stderr, "cannot open the disc %s\n", cfg.cue.c_str()); return 2; }
+        if (!cfg.headless || std::getenv("SF3_KEEP_DISC")) cdrom_keep();
+    }
     if (!cfg.other_disc.empty()) {
         std::string error;
         if (!cdrom_borrow(cfg.other_disc, cfg.from_other, cfg.tracks_from_other, error)) {
@@ -718,5 +762,8 @@ int saturn_main(const SaturnConfig& cfg) {
     state_finish();
     std::fflush(stderr);
     std::fflush(stdout);
+#ifdef SF3_NATIVE
+    sf3_finish_switch();            // no game or save writers remain active
+#endif
     std::_Exit(0);                  // the slave's thread is parked: do not wait for it
 }

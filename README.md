@@ -1,17 +1,29 @@
 # SF3-PC-Origin
 
+繁體中文｜[日本語](README.ja.md)
+
 把玩家自己的《Shining Force III》三部曲與特典光碟（日文原版光碟或映像檔）轉成 Windows 原生程式。非官方，與 SEGA 無關；不是新作，是讓原本的遊戲能在 PC 上玩。需求見 [REQUIREMENTS.md](REQUIREMENTS.md)，製作過程見 [ROADMAP.md](ROADMAP.md)。
-轉換後的程式碼含有遊戲內容，只留在 `build/`，不可散布。
+轉換後的程式與遊戲資料含有原作內容，請留在本機自用，不要散布。
 
 ## 遊玩
 
-玩家請到 [Releases](https://github.com/Chienlin1014/SF3-PC-Origin/releases) 下載壓縮檔，解壓縮後看「使用說明.txt」。
+本 Fork 整合 [Origin v1.12.0](https://github.com/Chienlin1014/SF3-PC-Origin/commit/88195a2c425196c0db83cdb9f98777ce469c8f6e)，本地版號為 v1.0.0。請從[本 Fork 的 Releases](https://github.com/hwakeyeTW/SF3-PC-Origin/releases)取得玩家套件 `SF3-PC-Origin_fork-v1.0.0.zip`；GitHub 的原始碼 ZIP 及上游的玩家套件都不是此版本。
 
-給玩家的版本由 `tools/package.py`（自用可加 `--pictures`，帶入中文標題卡）組成 `dist/SF3-PC-Origin/`，說明在 `docs/player/使用說明.txt`：執行 `SF3-PC-Origin.exe`，每一片用自己的光碟或 .cue 映像檔轉換一次，之後直接開始。
-玩家的電腦不需要開發工具：轉換程式把 SH-2 直接轉成 x64 機器碼（`games/scNjp.sf3`），附帶的 Python 只負責轉換。
-開發時也可以直接執行 `build/scNjp/scNjp.exe`（C++ 版）。設定存在程式旁邊的 `settings.ini`，存檔在 `saves/`（四片共用，特典的特別戰鬥也讀第三部的存檔，進度繼承因此能用），截圖在 `screenshots/`。
+1. **準備。** 把已建置的完整玩家套件解壓到可寫入的資料夾，開啟 `SF3-PC-Origin.exe`。不需另裝 Python 或開發工具。
+2. **匯入。** 在想玩的作品旁按「從光碟轉換…」，選擇自己合法持有、未修改的日版映像 `.cue`（保留它引用的所有 `.bin`）。也可選擇光碟機中的原盤，但含音軌的實體光碟讀取尚未實機驗證。四部可各自安裝。
+3. **遊玩。** 匯入完成後按「開始遊戲」。往後直接讀取啟動器旁 `games/` 中的資料，不用放入光碟或掛載映像。請保留合法原件作備份；匯入資料與保留的映像會分別占用空間，從光碟機安裝或重新匯入時也要預留暫存空間。
 
-| 動作 | 鍵盤 | Xbox 手把 |
+設定在啟動器旁的 `settings.ini`，四部共用 `saves/`，截圖在 `screenshots/`。
+
+**線上更新：** v1.0.0 起在啟動器按「檢查更新…」，選「立即檢查更新」。畫面會顯示本 Fork 的正式新版資訊，確認後才下載及套用。「開啟程式時自動檢查新版」預設關閉。更新前請先在遊戲內存檔並備份整個安裝資料夾；舊版沒有本 Fork 的更新器時，請依[安裝說明](docs/player/安裝說明.txt)手動下載及更新，不使用上游更新器。更新只替換程式套件檔案，不會替你重新匯入遊戲。
+
+**從舊版升級：** 先在遊戲內存檔、結束程式並備份整個安裝資料夾，別只依賴舊即時存檔。已用本 Fork 匯入的第二部、第三部與特典，請在「重新轉換…」選「從本機資料重新編譯…」以套用遊戲修正，不需原盤；第一部可略過。舊分層目錄先移轉。若原本只用上游版搭配映像遊玩，請從原盤或完整映像匯入一次。
+
+[完整安裝說明](docs/player/安裝說明.txt)（支援光碟版本、舊資料移轉、空間及疑難排解）｜[玩家使用說明](docs/player/使用說明.txt)（操作、存檔與設定）｜[變更紀錄](CHANGELOG.md)。完整玩家套件根目錄也附有兩份說明，可離線查閱。
+
+### 操作
+
+| 動作 | 鍵盤 | 手把（以 Xbox 稱呼，其他依位置對應） |
 |---|---|---|
 | C 鍵（確定） | C、空白鍵 | A |
 | B 鍵（取消） | X、倒退鍵 | B |
@@ -19,21 +31,47 @@
 | L／R 鍵 | Q／W | LB／RB |
 | 移動 | 方向鍵 | 十字鍵、左搖桿 |
 | 開始 | Enter | Menu |
-| 切換倍速（最高 1.5×，音樂維持原速） | Tab | 按下右搖桿 |
+| 切換倍速（最高 3×，音樂維持原速） | Tab | 按下右搖桿 |
 | 遊戲內選單 | Esc | 檢視鍵 |
 | 全螢幕／截圖 | F11／F12 | |
 | 即時存檔／即時讀檔 | F1／F2 | （可自行指定） |
 
-都能在視窗上方的選單改。畫面由自己的 GPU 繪圖產生（Direct3D 11，NVIDIA、AMD 皆可），內部解析度預設跟著視窗大小。
+都能在「按鍵」選單的「按鍵設定…」改，鍵盤與每一種手把各有自己的設定。
+支援的手把：Xbox（XInput）、PlayStation（DualShock 4、DualSense）、Switch Pro、Joy-Con，以及其他 USB／藍牙手把。PlayStation 與 Switch 手把接上就能用，畫面顯示手把上印的名稱；按鈕依位置對應，所以 PlayStation 是 ✕ 確定、○ 取消，Switch 是下方的 B 確定、右方的 A 取消。
+其他手把（例如 Saturn 造型的 USB 手把）先給一組常見的配置；按鍵不對就按 F3「依序設定」，照畫面提示逐一按下手把的按鈕，之後會記住。DualShock 3 要看 Windows 上的驅動程式；若同時開著 DS4Windows 這類轉換程式，請讓它隱藏原本的手把。
+程式：`runtime/host/pads.cpp`（Windows 內建的 HID，每支手把一個等待資料的執行緒，不輪詢）、`input.cpp`、`keys_page.cpp`（設定畫面）；測試：`tests/pads.py`（用不存在的手把，不需要實體手把）。
+
+畫面由自己的 GPU 繪圖產生（Direct3D 11，NVIDIA、AMD 皆可），內部解析度預設跟著視窗大小。
 「畫面比例」預設 16:9：左右各多出 54 點，是遊戲真的多畫的場景（`runtime/core/hooks.cpp` 放寬遊戲自己的畫面外篩選），選單與對話框維持原位與原比例；影片、標題這類整頁的圖置中、左右留黑。可隨時切回 4:3，不影響存檔。
-「語言」選單可隨時在繁體中文與日文（原版）之間切換，從下一句話起生效；也能選中文字型：電腦裡的任何字型（預設微軟正黑體，由 GPU 以輸出解析度畫）或原版風格的點陣字，另有「字型加粗」。
+「語言」選單可隨時在繁體中文與日文（原版）之間切換，從下一句話起生效；選單與視窗的語言另外設定（繁體中文或日文，啟動畫面右上角的按鈕會兩者一起換），預設是繁體中文；玩家自己選了日文才會改用日文，之後就記住，不會自動切換。
+日文介面的句子在 `runtime/host/ui_ja.inc`（中文原句對日文，程式用 `T(L"中文")` 查表，查不到就顯示中文），`tests/ui.py` 檢查有沒有漏掉的句子或不一致的格式；道具、魔法、職業的日文名稱在執行時從玩家的光碟讀出，不放在版本庫裡。
+中文可以選字型：電腦裡的任何字型（預設微軟正黑體，由 GPU 以輸出解析度畫）或原版風格的點陣字，另有「字型加粗」。
+
 人名在存檔裡一律是原版的日文編碼，兩種語言的存檔完全相同、可以互通；自己取的名字目前只能用取名畫面上的假名、英文與數字。
+「貼圖（3D 模型）」可選原版（預設）、平滑（點與點之間漸層）、智慧放大（順著圖樣的輪廓重畫，線條乾淨、顏色分明），只影響立體的模型、場景與特效，文字、選單、頭像與地圖上的人物不變（`runtime/gpu/vdp1.hlsl`，測試 `tests/textures.py`；無視窗時用 `--texture 0-2`）。
 「水面修正」預設開啟：原版的船底永遠畫在海面前，看起來像浮在空中；開啟後水面下的部分會沉入海水（`runtime/gpu/water.cpp`，以貼圖內容辨認）。
 存檔位置有兩個：主機記憶體（依部數約 5 到 9 份）與記憶卡匣（約 20 到 39 份），在教會「記録」時由遊戲詢問，檔案是 `saves/` 裡的 `SF3.bup` 與 `SF3-cart.bup`。
 「即時存檔」（F1）把整台機器當下的狀態存成 `saves/quick/` 裡的檔案，戰鬥、對話、動畫中都可以；F2 立刻回到那一刻，關掉程式後仍可讀取。每部各一份，另外保留前一份（「遊戲」選單可讀）。它與遊戲自己的「記錄」分開：讀回時不會動到 `SF3.bup` 與 `SF3-cart.bup`。程式改版後舊的即時存檔可能不能再讀，長期保存請用遊戲內的記錄。做法在 `third_party/saturn-recomp/runtime/src/machine/state.cpp`，測試是 `tests/quick.py`、`tests/quick_keys.py`、`tests/quick_saves.py`。
-「數值」選單可在遊戲中調整經驗值、金錢、好感度倍率、升級成長、敵人強度與持有金錢；其中「角色資料…」會另開視窗，可改每位角色的能力、屬性抗性、裝備、持有物、魔法、武器熟練度與友情值，裝備後的能力由遊戲自己的程式重算。改到進度之前會先把存檔備份到 `saves/backup/`。
+
+倍速最高 3×，只在遊戲自己的場景有效，音樂與音效維持原速（聲音另有自己的時鐘）。按住按鍵的重複輸入依實際時間計算，每次按下方向鍵的最初一小段維持原速，所以輕按仍是走一步、選單動一格；電腦跟不上時倍速自動降低（`runtime/host/window.cpp` 的 `speed_choose`、`cpu_can`）。
+「倍速」選單的「敵方回合加速」（關、1.5、2、3×，預設關閉）只在輪到敵人時加速，包含攻擊畫面與我方的反擊；我方回合、電腦操作的友軍、劇情對話與戰鬥結束後維持平常的速度。輪到誰直接看遊戲記憶體，不另外記錄（`runtime/core/turn.cpp`）。測試：`tests/speed.py`。
+
+「減少停頓」讓主 CPU 在遊戲自己的場景以 Saturn 的 3 倍速計時（`runtime/host/window.cpp` 的 `sf3_cpu`；影片與標題不變，電腦跟不上時自動降低），縮短轉場與換人時畫面停住的時間；光碟資料也以 4 倍速送出，換場載入約縮短為三分之一；遊戲會把一些資料排到下次畫面更新時才複製到顯示晶片，接著就在同一塊記憶體準備下一張圖；CPU 太快會在複製前就蓋掉它（攻擊動畫的牆面因此出現雜色），所以有複製在排隊時回到原速（`sf3_copies_wait`）。關閉時與原本逐位元組相同。
+本機匯入使用檔案及音軌按需讀取。只有開發用 CUE 入口使用上游映像快取。
+
+同一位置會輪流載入許多程式。遊戲從光碟取出的每個磁區都會經過 `core.cpp` 的 `sh2_arrived`，由此記下哪個程式載入到哪裡；被蓋到的程式一律重新確認，優先採用紀錄上的那一個，並核對全部程式碼。沒有紀錄的情況（開機程式、剛讀回即時存檔）仍比對記憶體內容：較短的程式蓋不掉前一個較長程式的尾端，所以 `learn` 在確認某個程式時，另外記下能和其他程式分辨的位置，免得把新程式認成舊的（第二部樹海戰鬥開全體地圖會因此中斷）。測試：`tests/loaded.py`。
+「數值」選單可在遊戲中調整經驗值、金錢、好感度、武器熟練度倍率、升級成長、敵人強度與持有金錢；其中「角色資料…」會另開視窗，可改每位角色的能力、屬性抗性、裝備、持有物、魔法、武器熟練度與友情值，裝備後的能力由遊戲自己的程式重算。「原版資料錯誤」預設修正：加洛修與巴納德的成長，以及敵人強度的順序（原版四片光碟的「較強」都比「非常強」更強）。經驗值最高 10×，每次行動仍最多 99 點、升一級；「場上角色經驗值都設為 99」只改戰場上還沒倒下的同伴（`tune.cpp` 的 `party_field`）。改到進度之前會先把存檔備份到 `saves/backup/`。
 
 啟動畫面的「匯入存檔…」可以把 SSF（`Backup` 資料夾）與 Kronos（`bkram.bin`）的三部曲存檔帶進來，對方的檔案只讀不寫（`runtime/native/saves.cpp`、`saves_window.cpp`）。存檔內容三邊相同，不同的是外面的容器，以及中文化版改過的人名編碼；匯入時全部角色的名字換回原版的編碼。一律另存新編號，不覆蓋；模擬器的即時存檔（save state）不能轉換。測試：`tests/saves.py`、`tests/saves_window.py`。
+
+### 隱藏挑戰：血雨部隊
+
+第二部艾爾巴塞姆神殿之戰（`X1BTL218`）開始時，血雨部隊的國王會問要不要與他們為敵。選「否」就是原版；選「是」後六人解除原版的不受傷設定，可以打倒，並換上新的數值、魔法、必殺與特典光碟（沒有就用第三部）的造型。勝利條件不變，仍是打倒地下的假面邪教僧，六人不打也能過關。中文、日文模式都會問；「數值」選單可以關閉。
+
+- 程式在 `runtime/core/blood.cpp`，掛鉤是 `games/*.json` 裡 `0B0000xx` 的鍵。造型由 `converter/blood.py` 從玩家自己的光碟取出，寫成 `games/sc2jp.blood`（含原遊戲的圖，不可散布）；沒有這個檔案時用原本的造型。
+- 士兵、騎士、城堡在原版的指示是守住上層，而我方爬不上去。所以前面的人都倒下後，程式會讓下一位改追主角，一次一人，六人才都打得到。
+- 只有我方的攻擊會傷到六人，否則敵人補上最後一擊，掉落物就沒了。各掉一件：國王 冷血戒指、主教 濕婆之劍、皇后 聖徒鐵錘、城堡 巨神戰斧、士兵 白銀長矛、騎士 零式羽翼。都是原版就有的物品編號，存檔不變，第三部與特典可以沿用。
+- 冷血戒指的反擊率 +80 在原版第二部之後沒有作用（程式略過了這種加成）。現在六人戴的是 +80，我方戴的在第二部、第三部、特典都是 +20。
 
 ### 三部之間的差異（照原版保留）
 
@@ -46,6 +84,8 @@
 
 ## 開發流程（第一部 GS-9175 V1.006、第二部 GS-9188 V1.003、第三部 GS-9203 V1.001、特典光碟 6106979 V1.000）
 
+免光碟匯入的檔案布局、遊戲的讀取方式及與上游的差異，見[本機媒體讀取設計](docs/developer/no-disc.md)。
+
     python -X utf8 converter/convert.py games/sc3jp.json 光碟.CUE build/sc3jp/gen     # SH-2 → C++
     python -X utf8 build.py sc3jp                                                    # 編譯（VS 2022 Build Tools）
     bash run.sh sc3jp 輸出資料夾名 光碟所在資料夾 光碟.CUE --vblanks 1200 --input 900:START,905: --shot 1000
@@ -57,27 +97,58 @@
 
 ## 檢查
 
-先把放四個 .CUE（`SHINING_FORCE_3_1.CUE`、`_2`、`_3`、`_P`）的資料夾路徑寫進 `build/discs.txt`，測試工具由此找光碟。
+以下從專案根目錄執行。先依測試目的選輸入，不必為每項測試都準備四張光碟：**測匯入邏輯用合成資料；測已安裝遊戲用 `Media.txt`；重現舊版圖形或直譯器對照才依工具要求準備 CUE。** 涉及遊戲資料、存檔或狀態檔時，請使用自己的合法測試副本，不要指向日常遊玩的安裝，也不要將遊戲媒體、轉換結果、存檔、快照或截圖提交到版本庫。
 
-- `tests/run_cpu.bat`：隨機程式，轉換碼、內建直譯器、另一套獨立直譯器三方比對。
-- `build.py interp`：0 個轉換程式的純直譯版；和轉換版跑同一段，畫面與計數必須完全相同。
-- `tests/play.py 起點 終點 長度 "20:C 60:UP@90 MASH:C:24"`：由狀態檔接著玩一段、存成新的狀態檔，縮圖總表在 `build/play/終點.png`。
-  `SF3_EXE=interp/interp.exe` 改用純直譯版跑同一段；兩者的畫面與工作記憶體必須逐位元組相同。
-- `tests/same.py`：8 個場景用轉換版與純直譯版各跑一次並比對（約 15 秒）。開機段（第 1500 格）與戰鬥段的工作記憶體固定差 74 與 9 位元組，是停在寫到一半的時機不同，前後一格都是 0。
-- `tests/spells.py 片號`：每種魔法的每個等級，轉換版與純直譯版逐張比對，另輸出 16:9 總表 `build/spells_片號_N.png`。
-- `tests/scenes.py`：由開場跳到該片的每一個場景，與純直譯版比對。第三部的 `KANSHO` 與 `AS_OKU`（78 號）是開發者留下的測試場景，缺資料，直接跳進去會停住或極慢，不算錯誤。
-  `build/again.sh` 認得新的進入點、改了 `games/*.json` 之後，舊的 `.sf3` 就不是最新的，要重新轉換再測。
-- `tests/wide.py 總表名 54 狀態檔[:長度[:操作]] ...`：多個場景的寬畫面總表；`tests/widecmp.py 狀態檔 ...`：寬畫面中央與原畫面、更新節奏的比對。
-  環境變數 `SF3_CULL=點數` 改放寬的距離並印出最多用了幾個繪圖指令（遊戲上限 1506），`SF3_CALLS=檔案` 統計各位址的執行次數。
-- `tests/drive.py 程式 光碟.CUE 紀錄檔 "秒:按鍵 ..."`：操作真正的視窗。
-- `tests/cast.py 法術:等級 ...`：施放任何法術的任何等級看演出（法術編號見檔案開頭）。
+### 不需要遊戲資料
 
-- `run.sh … --wide 54`：無視窗執行時的 16:9（預設 4:3）。
-- `run.sh … --gpu-shots 倍率`：`--shot` 的畫面同時用自己的繪圖輸出 `gpu-N.png`；`tests/gpu_compare.py`、`tests/shapes_compare.py` 比對。
-  `--gpu-soft-sprites` 多邊形改用硬體層的，`--gpu-hide 遮罩` 隱藏圖層。
-  我們的繪圖在每格開始時取影像記憶體，軟體版在結束時取；加 `--gpu-late-memory` 才是相同時機。
-- 著色器最佳化檢查：fxc 會把 `值 & (條件 ? 遮罩A : 遮罩B)` 編錯。改 `vdp1.hlsl`、`vdp2.hlsl` 後用 `/Od` 與 `/O1` 各編一份 .cso，
-  以環境變數 `SF3_VDP1_CSO`、`SF3_VDP2_CSO`（絕對路徑）指定，兩者的畫面必須逐位元組相同。
+| 想確認什麼 | 從哪裡開始 |
+|---|---|
+| 已匯入媒體的選擇、缺檔與執行失敗是否正確回報 | `python -X utf8 tests/test_play_media.py`（不需遊戲 EXE） |
+| 四部本地資料重新編譯流程、暫存與失敗保護 | `python -X utf8 tests/test_recompile.py`（合成資料＋測試編譯回呼，不等於真實 SH-2 重編） |
+| 匯入格式、讀取與拒絕不正確資料 | 依 [test_media.py](tests/test_media.py) 檔頭在 Windows x64 開發者命令提示字元編出 `build/test_media.exe`，再跑 `python -X utf8 tests/test_media.py build/test_media.exe` |
+| CD 音訊測試工具本身的判讀 | `python -X utf8 tests/media_audio.py --self-test`；這不會啟動遊戲或測到實際播放 |
+| 原生 EXE 拒絕不支援的 `--coverage` | `python -B tests/test_coverage.py build/native/native.exe`；被測 EXE 應回傳 2，不建立或覆寫報告；測試通過時腳本回傳 0 |
+| 更新器選版、套用與保留玩家檔案 | 依 [update.py](tests/update.py) 檔頭編出 `build/update-tests-d/update_tool.exe`，再跑 `python -X utf8 tests/update.py build/update-tests-d/update_tool.exe`。以共用更新核心和合成資料測試，不連 GitHub、不發布版本；也可依檔頭附加的套件參數，核對實際完整 ZIP 能否由已安裝的更新器解開，這不等於真實線上升級。 |
+| 日文 UI 翻譯與格式 | `python -X utf8 tests/ui.py` |
+| CPU 轉換結果 | `tests/run_cpu.bat`：產生隨機程式，對照轉換碼、內建與另一套直譯器。 |
+
+**批次匯入的 Launcher 測試**需要 Windows 與乾淨的玩家套件目錄（不是 ZIP），不需原盤。先使用 `python -X utf8 build.py native` 及 `python -X utf8 tools/package.py` 建置；不要使用擺有玩家資料的 `dist/SF3-PC-Origin`。以下命令在暫存副本操作真正的 Launcher，以合成 CUE 替代玩家資料，僅替換 SH-2 編譯回呼；它不是四片實盤轉換證明。
+
+```powershell
+python -X utf8 tests/convert_all.py --package dist/SF3-PC-Origin
+```
+
+預設跑 `single`、`four`、`mixed`、`drives`、`cancel`、`again` 六種情境；單測取消可在命令尾端加 `cancel`。`--work` 可指定套件目錄以外的暫存父目錄。另驗四片真實批次時，提供四份合法副本及其 CUE 引用的 BIN；以下路徑請換成自己的：
+
+```powershell
+python -X utf8 tests/convert_all.py --package dist/SF3-PC-Origin --real-cues SC1.cue SC2.cue SC3.cue SCP.cue four
+```
+
+### 用已匯入的本地媒體測遊戲
+
+在新的 PowerShell 視窗把 `SF3_MEDIA` 指向測試副本的 `Media.txt`。`tests/play.py` 會按媒體標頭選同目錄、同作品的 `.sf3`，未另設 `SF3_EXE` 時使用 `build/native/native.exe` 以 `--game`／`--media` 啟動，不讀 `build/discs.txt`。先建置原生 EXE，並準備畫面測試所需的 Pillow。以下 `qa` 路徑請換成自己的。
+
+```powershell
+$env:SF3_MEDIA = (Resolve-Path '.\qa\games\sc3jp\Media.txt').Path
+$env:SF3_EXE = 'native/native.exe'
+python -X utf8 tests/play.py - qa-boot 120 "20:C" 60
+```
+
+`-` 表示開機；要從先前狀態繼續，改填 `build/st/` 中配對的 `.state` 和 `.txt` 共用名稱。參數依序是起點、輸出名稱、執行的 VBlank 數、操作腳本、截圖間隔（可省）。請用新的輸出名稱，以免覆寫測試狀態或畫面。各次紀錄在 `build/play/輸出名稱/`；若此次產生 GPU 截圖，請先安裝 Pillow，否則製作縮圖總表 `build/play/輸出名稱.png` 時會報錯。
+
+- **原盤與匯入檔的讀取比對**：在上一節的 `test_media.py build/test_media.exe` 命令後附上 `原盤.cue 已匯入目錄/Media.txt`，兩項實際輸入只讀。
+- **受控 CD 音訊**：使用同一版程式碼編出的原生 EXE 與 `test_media.exe`、同作品的 `Media.txt` 和相符 `.sf3`、自身測試產出的 SATSTATE v102 快照及其實際 VBlank；起點的 CD 音訊佇列須為空。語法為 `python -X utf8 tests/media_audio.py EXE Media.txt DUMP VBLANK [FIELDS]`。`--helper` 可指定測試輔助程式（預設 `build/test_media.exe`），`--game` 可指定 `.sf3`；場景未開 CD 混音時才用 `--force-exts` 強制兩輪 SCSP 外部輸入。腳本會開測試視窗並啟用音訊，`--volume` 可設 1–100，預設 10；不能用音量 0 的執行代替。通過表示受控 CD 指令可送到 SCSP 混音與 XAudio2，不代表劇情會自動播放或喇叭一定聽得到。詳見 [media_audio.py](tests/media_audio.py)。
+
+### 原有開發診斷與 CUE 模式
+
+不是所有開發工具都已改用 `Media.txt`。需走原有 CUE 流程時，請開未設定 `SF3_MEDIA`、`SF3_EXE` 的命令視窗。對會讀 `build/discs.txt` 的工具，該檔填入含 `SHINING_FORCE_3_1.CUE`、`SHINING_FORCE_3_2.CUE`、`SHINING_FORCE_3_3.CUE`、`SHINING_FORCE_3_P.CUE` 及所引用 BIN 的資料夾路徑。各工具需要的程式、場景或字型請依檔頭準備；以下不是玩家安裝步驟。
+
+- **直譯對照**：`python -X utf8 build.py interp` 建置純直譯版。CUE 模式下，`tests/play.py` 可設 `SF3_DISC` 選片、`SF3_EXE=interp/interp.exe` 選直譯版；`tests/same.py` 對照代表場景的畫面與工作記憶體。
+- **法術與場景**：`tests/spells.py 片號` 比較各法術等級；`tests/cast.py 法術:等級 ...` 看指定演出；`tests/scenes.py 片號` 比較場景。第三部 `KANSHO` 與 `AS_OKU` 缺資料，直接跳入並非有效驗收。`build/again.sh` 若更新 `games/*.json` 的進入點，請重新產生對應 `.sf3` 再測。
+- **寬畫面與視窗**：`tests/wide.py 總表名 54 狀態檔[:長度[:操作]] ...` 製作寬畫面總表；`tests/widecmp.py 狀態檔 ...` 比對中央畫面與更新節奏；`tests/drive.py 程式 光碟.CUE 紀錄檔 "秒:按鍵 ..."` 操作真正的視窗。`run.sh … --wide 54` 可測 16:9。
+- **GPU 與著色器**：`run.sh … --gpu-shots 倍率` 配合 `--shot` 輸出 `gpu-N.png`；`tests/gpu_compare.py`、`tests/shapes_compare.py` 做畫面比對。`--gpu-soft-sprites` 改用硬體模擬層已繪好的 VDP1 畫面；`--gpu-hide 遮罩` 才是隱藏所選圖層；`--gpu-late-memory` 用於對齊軟體版的取樣時間。除錯也可用 `SF3_CULL`、`SF3_CALLS`。修改 `vdp1.hlsl`／`vdp2.hlsl` 後，可用 `SF3_VDP1_CSO`／`SF3_VDP2_CSO`（絕對路徑）指定 `/Od`、`/O1` 編譯的著色器，比對原版畫面；`/D TEXTURE` 的版本用 `SF3_VDP1_SMOOTH_CSO`，連續色值另有捨入差異。
+- **四部貼圖對照**：`python -X utf8 tests/textures.py [OLD.exe]` 仍使用 `build/discs.txt`、`build/native/games/` 的四份 `.sf3`、`build/st/` 中腳本列名的快照與同名 `.txt`、目前的 `build/native/native.exe`，以及 1.9.0 對照程式（預設 `build/native/native190.exe`）；另需 NumPy、Pillow 和 GPU。它以這些場景核對原版畫面、立體模型與前景平面圖，不能只給匯入後的 `Media.txt` 代替。
+- **手把與設定視窗**：`tests/pads.py` 以合成手把事件測輸入；其 Python 入口會載入 `tests/window.py`，啟動時就讀 `build/discs.txt`。實際視窗案例還需要 Windows、Pillow、原生 EXE／語言檔、第三部 CUE、`.sf3` 與 `build/st/3t.state`、`3t.txt`；不需實體手把，但不是無媒體整套測試。
 
 ## 翻譯
 

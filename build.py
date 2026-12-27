@@ -3,10 +3,11 @@
 Finds Visual Studio's compiler and ninja; only files that changed are compiled again."""
 import glob, os, shutil, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
-NINJA = glob.glob(r'C:\Program Files*\Microsoft Visual Studio\2022\*\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe')
-VARS = glob.glob(r'C:\Program Files*\Microsoft Visual Studio\2022\*\VC\Auxiliary\Build\vcvars64.bat')
+NINJA = glob.glob(r'C:\Program Files*\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe')
+VARS = glob.glob(r'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Auxiliary\Build\vcvars64.bat')
 
 SHADERS = [('runtime/gpu/vdp2.hlsl', 'vdp2_main', 'main', 'cs_5_0'), ('runtime/gpu/vdp1.hlsl', 'vdp1_main', 'main', 'cs_5_0'),
+           ('runtime/gpu/vdp1.hlsl', 'vdp1_smooth', 'main', 'cs_5_0 /D TEXTURE'),
            ('runtime/gpu/display.hlsl', 'display_vs', 'vs', 'vs_5_0'), ('runtime/gpu/display.hlsl', 'display_ps', 'ps', 'ps_5_0')]
 
 
@@ -40,7 +41,7 @@ def main(game, *targets):
          'rule cc\n  command = cl $flags /showIncludes /Fo$out $in\n  deps = msvc\n  description = $in',
          'rule gen\n  command = cl $flags /Fo$out $in\n  description = $in',
          'rule link\n  command = link /nologo /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /MANIFEST:EMBED /MANIFESTINPUT:runtime/host/app.manifest /MANIFESTUAC:NO /STACK:16777216 /MAP:$out.map /OUT:$out @$out.rsp\n  rspfile = $out.rsp\n  rspfile_content = $in $libs\n  description = link $out']
-    libs = 'ws2_32 comctl32 user32 gdi32 comdlg32 ole32 shell32 winmm d3d11 dxgi d2d1 dwrite xaudio2 xinput uuid'
+    libs = 'ws2_32 comctl32 user32 gdi32 comdlg32 ole32 shell32 winmm d3d11 dxgi d2d1 dwrite xaudio2 xinput hid cfgmgr32 uuid winhttp bcrypt'
     n[0:0] = []
     n.append('rule hlsl\n  command = fxc /nologo /O1 $args /Fh $out $in\n  description = $in')
     shaders = []
@@ -55,7 +56,7 @@ def main(game, *targets):
         o = '%s/obj/%s/%s.obj' % (out, where, os.path.splitext(os.path.basename(f))[0])
         n.append('build %s: %s %s%s\n  flags = %s %s' % (o, rule, f, ' | runtime/include/saturn/sh2.h' if rule == 'gen' else ' || ' + ' '.join(shaders), common, flags))
         objs.append(o)
-    cpp = '/Iruntime/gpu /Iruntime/core /std:c++20 /O2 /EHsc /W1 /wd4244 /wd4267 /wd4305'
+    cpp = '/Iruntime/gpu /Iruntime/core /Iruntime/host /std:c++20 /O2 /EHsc /W1 /wd4244 /wd4267 /wd4305'
     if game == 'native':                         # the player's program: what was converted is read from a file
         cpp += ' /DSF3_NATIVE'
         for f in sorted(glob.glob('runtime/native/*.cpp')): add('cc', f.replace('\\', '/'), cpp + ' /Iruntime/host', 'core')

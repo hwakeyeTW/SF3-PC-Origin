@@ -4,11 +4,14 @@
 // Copyright (c) 2026 Samuele Voltan, Copyright (c) 2026 Callum Jenkins; see third_party/saturn-recomp/LICENSE:
 // the memory helpers, the checksum and looking up a module.
 #include "saturn/sh2.h"
+#include "saturn.h"
 #include "sf3.h"
 #include "text.h"
+#include "tune.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -72,17 +75,21 @@ uint32_t sh2_crc32(const uint8_t* p, size_t n, uint32_t crc) {
 }
 
 // ---- the programs in memory -----------------------------------------------------------------------
+// The programs come from the disc, a file each, and every sector the game takes from the drive passes sh2_arrived.  So it is
+// on record which program was brought where, and what it was brought over is looked for anew.
 // Pages of 256 bytes over both RAMs: the converted program last found there.  A program is trusted only
 // while a sample of its instructions is still in memory; the sample tells every program apart that loads
 // at the same place (the converter chooses it so).  Finding one compares all its code.
 static const uint32_t kPages = 0x2000;
 static inline uint32_t page_of(uint32_t a) { return (a >> 8 & 0xFFF) | (SH2_IS_WRAM_L(a) ? 0x1000u : 0u); }
-struct Loaded { const SH2Module* m; std::unique_ptr<uint16_t[]> at; };   // at[(addr - base) / 2]: 1 + index in funcs
+struct Loaded { const SH2Module* m; std::unique_ptr<uint16_t[]> at; std::vector<SH2Sig> more; bool known = false; uint32_t fad = 0, got = 0; bool here = false; };   // got, here: see sh2_arrived(); more: see learn(); at[(addr - base) / 2]: 1 + index in funcs
 static std::vector<Loaded> g_mods;
 static std::vector<uint16_t> g_can[kPages];      // the programs that may be loaded over a page
 static Loaded* g_page[kPages];
 static uint32_t g_miss[kPages * 8], g_miss_n[kPages * 8];   // by 32 bytes: what was there when no program was found
 static uint32_t g_boot;
+static uint32_t g_arrivals;
+static std::map<uint32_t, uint16_t> g_at_fad;    // the programs' files: where each begins on the disc -> index in g_mods
 
 static void setup() {
     if (!g_mods.empty() || !g_sh2_nmodules) return;
@@ -108,27 +115,137 @@ static bool matches(const SH2Module* m) {
     if (!p || !host(m->base + m->size - 1) || !sampled(m)) return false;
     uint32_t crc = 0;
     for (uint32_t i = 0; i < m->nranges; ++i) crc = sh2_crc32(p + m->ranges[i].off, m->ranges[i].len, crc);
-    static std::vector<const SH2Module*> told;
-    if (crc != m->crc && std::find(told.begin(), told.end(), m) == told.end()) {
-        told.push_back(m);
-        std::fprintf(stderr, "sf3: %s at %08X is not as on the disc, so it is interpreted\n", m->name, m->base);
-    }
     return crc == m->crc;
+}
+// A shorter program loaded over the beginning of a longer one leaves the rest of it standing, and with it perhaps every
+// place the longer one's sample looks at. While a program is surely there, find out what else tells it from those that may
+// come over it: their samples that lie in its code and differ. Where they have none, a few places of what they cover.
+static void learn(Loaded& l) {
+    const SH2Module* m = l.m;
+    const uint8_t* p = host(m->base);
+    auto word = [&](uint32_t o) { return (uint16_t)(p[o] << 8 | p[o + 1]); };
+    auto code = [&](uint32_t o) {
+        for (uint32_t i = 0; i < m->nranges; ++i) if (o >= m->ranges[i].off && o + 2 <= m->ranges[i].off + m->ranges[i].len) return true;
+        return false;
+    };
+    uint32_t top = 0;
+    for (uint32_t i = 0; i < m->nsigs; ++i) top = std::max(top, (uint32_t)m->sigs[i].off);
+    std::vector<std::vector<uint32_t>> need;
+    std::vector<uint32_t> take;
+    for (const Loaded& other : g_mods) {
+        const SH2Module* q = other.m;
+        if (q == m || q->base >= m->base + m->size || m->base >= q->base + q->size) continue;
+        if (q->base == m->base && top + 2 <= q->size) continue;             // the sample itself lies in what it covers
+        std::vector<uint32_t> c;
+        for (uint32_t i = 0; i < q->nsigs; ++i) {
+            uint32_t o = q->base + q->sigs[i].off - m->base;
+            if (o < m->size && code(o) && word(o) != q->sigs[i].v) c.push_back(o);
+        }
+        if (!c.empty()) { need.push_back(std::move(c)); continue; }
+        uint32_t from = q->base > m->base ? q->base - m->base : 0, to = std::min(q->base + q->size - m->base, m->size), n = 0;
+        auto each = [&](auto&& f) {
+            for (uint32_t i = 0; i < m->nranges; ++i)
+                for (uint32_t o = m->ranges[i].off; o < m->ranges[i].off + m->ranges[i].len; o += 2) if (o >= from && o + 2 <= to) f(o);
+        };
+        each([&](uint32_t) { ++n; });
+        uint32_t k = 0, j = 0;
+        each([&](uint32_t o) { if (j < 8 && k++ == j * (n - 1) / 7) { take.push_back(o); ++j; } });
+    }
+    auto met = [&](const std::vector<uint32_t>& c, uint32_t o) { return std::find(c.begin(), c.end(), o) != c.end(); };
+    for (uint32_t o : take) need.erase(std::remove_if(need.begin(), need.end(), [&](auto& c) { return met(c, o); }), need.end());
+    while (!need.empty()) {                         // the place that tells the most of them apart, until none is left
+        std::map<uint32_t, int> n;
+        for (auto& c : need) for (uint32_t o : c) ++n[o];
+        uint32_t best = std::max_element(n.begin(), n.end(), [](auto& a, auto& b) { return a.second < b.second; })->first;
+        take.push_back(best);
+        need.erase(std::remove_if(need.begin(), need.end(), [&](auto& c) { return met(c, best); }), need.end());
+    }
+    std::sort(take.begin(), take.end());
+    take.erase(std::unique(take.begin(), take.end()), take.end());
+    for (uint32_t o : take) l.more.push_back({o, word(o)});
+    l.known = true;
+}
+static inline bool still(const Loaded& l) {
+    if (!sampled(l.m)) return false;
+    const uint8_t* p = host(l.m->base);
+    for (const SH2Sig& s : l.more) if ((p[s.off] << 8 | p[s.off + 1]) != s.v) return false;
+    return true;
+}
+void cdrom_files(const std::function<void(const std::string& name, uint32_t fad, uint32_t size)>& each);
+static void find_files() {
+    setup();
+    std::map<std::string, uint16_t> name;
+    for (size_t i = 0; i < g_mods.size(); ++i) name[g_mods[i].m->name + std::string(".BIN")] = (uint16_t)i;
+    cdrom_files([&](const std::string& n, uint32_t fad, uint32_t size) {
+        auto it = name.find(n);
+        if (it != name.end() && size >= g_mods[it->second].m->size) { g_mods[it->second].fad = fad; g_at_fad[fad] = it->second; }
+    });
+}
+static void unknown_again(uint32_t from, uint32_t to) {
+    for (uint32_t x = from & ~0xFFu; x < to; x += 0x100) {
+        const uint32_t pg = page_of(x);
+        g_page[pg] = nullptr;
+        for (int i = 0; i < 8; ++i) g_miss[pg * 8 + i] = 0;
+    }
+}
+// Part of a program's file has been taken from the drive: is it where that program belongs?  Then every program it lies over
+// is there no longer, whatever a sample of it says, and when the whole of the file has come, this one is.
+void sh2_arrived(uint32_t fad, const uint8_t* data, uint32_t bytes) {
+    static bool files;
+    if (!files) { files = true; find_files(); }
+    auto it = g_at_fad.upper_bound(fad);
+    if (it == g_at_fad.begin()) return;
+    Loaded& l = g_mods[(--it)->second];
+    const SH2Module* m = l.m;
+    const uint32_t off = (fad - l.fad) * 2048;
+    if (off >= m->size) return;
+    bytes = std::min(bytes, m->size - off);
+    if (std::memcmp(host(m->base) + off, data, bytes)) return;          // read for something else, or not there yet
+    const uint32_t from = m->base + off, to = from + bytes;
+    for (Loaded& o : g_mods) {
+        if (o.m->base >= to || from >= o.m->base + o.m->size) continue;
+        if (&o != &l) { o.here = false; o.got = 0; }
+        unknown_again(o.m->base, o.m->base + o.m->size);
+    }
+    ++g_arrivals;
+    if (!off) { l.got = 0; l.here = false; }
+    if (off == l.got) l.got += bytes;
+    if (l.got >= m->size) l.here = true;
 }
 static Loaded* find_loaded(uint32_t a) {
     uint32_t pg = page_of(a);
     if (g_can[pg].empty()) return nullptr;
     uint32_t mark = sh2_crc32(host(a & ~31u), 32) | 1, ln = pg * 8 + (a >> 5 & 7);
     if (g_miss[ln] == mark && ++g_miss_n[ln] & 0xFFF) return nullptr;   // looked already, nothing changed here
-    for (uint16_t i : g_can[pg]) {
+    const SH2Module* like = nullptr;                                    // its sample is there, but not all its code
+    for (int by_record = 1; by_record >= 0; --by_record) for (uint16_t i : g_can[pg]) {       // the one on record first
         const SH2Module* m = g_mods[i].m;
-        if (a - m->base >= m->size || !matches(m)) continue;
+        if (a - m->base >= m->size || g_mods[i].here != (by_record != 0)) continue;
+        if (!matches(m)) { if (!like && sampled(m)) like = m; continue; }
+        if (!g_mods[i].known) learn(g_mods[i]);
         for (uint32_t x = m->base & ~0xFFu; x < m->base + m->size; x += 0x100) g_page[page_of(x)] = &g_mods[i];
         g_miss[ln] = 0;
+        if (!g_mods[i].here) for (uint16_t k : g_can[pg])               // never seen; should it be, the log has it
+            if (g_mods[k].here && a - g_mods[k].m->base < g_mods[k].m->size) {
+                std::fprintf(stderr, "sf3: %s was loaded last, but %s is what is at %08X\n", g_mods[k].m->name, m->name, a);
+                g_mods[k].here = false;
+            }
         return &g_mods[i];
     }
     g_miss[ln] = mark;
+    static std::vector<const SH2Module*> told;
+    if (like && std::find(told.begin(), told.end(), like) == told.end()) {
+        told.push_back(like);
+        std::fprintf(stderr, "sf3: %s at %08X is not as on the disc, so it is interpreted\n", like->name, like->base);
+    }
     return nullptr;
+}
+// The memory was replaced as a whole (a quick save was loaded): nothing found before holds
+void sh2_forget() {
+    std::fill(std::begin(g_page), std::end(g_page), nullptr);
+    std::fill(std::begin(g_miss), std::end(g_miss), 0u);
+    for (Loaded& l : g_mods) { l.here = false; l.got = 0; }
+    ++g_arrivals;
 }
 extern const uint32_t (*g_sf3_memory)[2];
 uint32_t sf3_at(uint32_t place) {
@@ -145,6 +262,68 @@ const SH2Module* sh2_identify(uint32_t base) {
 }
 void sh2_set_boot(uint32_t entry) { g_boot = entry; }
 
+// The game lists copies to the display chip to be made at the next vertical blank, and meanwhile unpacks the next picture into
+// the memory such a copy is to come from, trusting that this takes longer. It does not when the CPU is hurried, and then the
+// colours of one picture were lost under the next. So while copies wait the game runs at its own pace (sf3_cpu).
+// The routine that lists them is the same on every disc; it says where their number is kept, and where they come from and go to.
+static uint32_t g_copies, g_copies_from;
+static bool copies_known() {
+    uint32_t& count = g_copies;
+    if (!count) {
+        static const uint16_t code[] = {0x0002, 0xC9F0, 0x6703, 0x4709, 0x4709, 0x0002, 0xCBF0, 0x400E, 0xD30F, 0x6232, 0xE113, 0x3217, 0x8D0C, 0x6023, 0x4008};
+        for (uint32_t a = 0x06004000; a < 0x06024000 && !count; a += 2) {
+            uint32_t i = 0;
+            while (i < std::size(code) && ld16(a + i * 2) == code[i]) ++i;
+            if (i < std::size(code)) continue;
+            const uint32_t pool = ((a + 0x10 + 4) & ~3u) + (code[8] & 0xFFu) * 4, at = ld32(pool);
+            if (SH2_IS_WRAM_H(at) && !(at & 3)) { count = at; g_copies_from = ld32(pool + 4); }
+        }
+    }
+    return count != 0;
+}
+bool sf3_copies_wait() { return !copies_known() || ld32(g_copies) != 0; }      // not known: the safe side
+
+// The same happens at any pace while a fight is loaded: the colours of the ground are listed, and the trees that stand on it
+// are unpacked over them. On the Saturn those had to come from the disc first. Here they are read already, so when it was not
+// yet time for the copy the ground had the trees' dots for colours: black with white spots. So the drive says that nothing has
+// come yet (cdblock.cpp) while a copy waits whose source is in the low work RAM, where files are read to and unpacked.
+bool sf3_disc_waits() {
+    static uint64_t since, last;
+    if (!copies_known()) return false;
+    const uint32_t n = ld32(g_copies);
+    bool due = false;
+    for (uint32_t i = 0; i < n && i < 20 && !due; ++i) due = SH2_IS_WRAM_L(ld32(g_copies_from + i * 4));
+    const uint64_t now = sat_vblanks();
+    if (!due) { last = 0; return false; }
+    if (!last || now < last || now > last + 1) since = now;             // the first question in a row
+    last = now;
+    return now - since < 3;                                             // they are always made at the next blank; never wait for good
+}
+
+// A button held down counts again after 20 fields and then every 6. When the game goes faster than the Saturn those are over
+// sooner, and an ordinary tap would count twice. So then only as many fields are taken off that wait as the Saturn would have
+// had by now: the game's own count of it gets the others back. Called once a field. The routine that counts is the same on every disc.
+void sf3_repeat_waits(int speed) {
+    static uint32_t found, count;
+    static int was, over;
+    static const uint16_t code[] = {0xE214, 0xD113, 0xA011, 0x2121, 0xD113, 0x6111, 0x611D, 0x3210, 0x8F09, 0xE2FF};
+    auto here = [](uint32_t a) { uint32_t i = 0; while (i < std::size(code) && ld16(a + i * 2) == code[i]) ++i; return i == std::size(code); };
+    if (speed <= 100) { was = over = 0; return; }
+    if (!found || !here(found)) {
+        found = 0;
+        for (uint32_t a = 0x06010000; a < 0x06014000 && !found; a += 2) if (here(a)) found = a;
+        if (!found) return;
+        count = ld32(((found + 2 + 4) & ~3u) + (code[1] & 0xFFu) * 4);
+    }
+    if (!SH2_IS_WRAM_H(count) || (count & 1)) return;
+    int now = (int16_t)ld16(count);
+    if (was > 0 && now == was - 1) {
+        if ((over += 100) >= speed) over -= speed;                      // this one counts
+        else st16(count, (uint16_t)(now = was));
+    }
+    was = now;
+}
+
 // ---- the interpreter ---------------------------------------------------------------------------------
 // Its instructions are generated from the converter's own table (isa.py), so both agree on every one, and it
 // spends the budget and polls at the same places: a run is the same run either way.
@@ -152,11 +331,20 @@ void sh2_set_boot(uint32_t entry) { g_boot = entry; }
 static std::map<uint32_t, uint64_t> g_interp_at;     // where converted code was missing: address -> times
 static uint64_t g_interp_n;
 
+// The places the main CPU was sent to last, for the report when it went astray
+static uint32_t g_trail[64][2], g_trail_n;
+
 static inline void plain(SH2Context& c, uint32_t w, uint32_t pc) {
     switch (kOpOf[w]) {
 #include "interp_ops.inc"
     default:
         std::fprintf(stderr, "sf3: instruction %04X at %08X cannot run here (pr %08X, cpu %d)\n", w, pc, c.pr, c.cpu);
+        for (int i = 0; i < 16; ++i) std::fprintf(stderr, "sf3: r%d %08X%s", i, c.r[i], i % 8 == 7 ? "\n" : "  ");
+        for (uint32_t i = g_trail_n < 64 ? 0 : g_trail_n - 64; i < g_trail_n; ++i) {
+            const uint32_t at = g_trail[i & 63][0];
+            Loaded* l = g_page[page_of(at)];
+            std::fprintf(stderr, "sf3: went to %08X (%s) from before %08X\n", at, l && at - l->m->base < l->m->size ? l->m->name : "-", g_trail[i & 63][1]);
+        }
         std::fflush(stderr);
         std::abort();
     }
@@ -221,21 +409,27 @@ void sf3_state_point(SH2Context& c);
 static const char* const g_calls_to = std::getenv("SF3_CALLS");
 static std::map<std::pair<uint32_t, uint32_t>, uint32_t> g_calls;
 
+static const uint32_t g_ask = sf3_at(0x0602A084u) + 0x0C;           // X002's service that says whether a flag is set
+
 // ---- the dispatcher -----------------------------------------------------------------------------------
 void sh2_run(SH2Context& c) {
     setup();
+    static const uint32_t clears = voice_clears(), title = g_sf3_scenario < 3 ? 0x060FD000u : 0x060F6000u;    // X001, which shows the title
     Loaded* last = nullptr;
+    uint32_t as_of = g_arrivals;
     for (bool first = true;; first = false) {
         uint32_t pc = c.pc;
         if (SH2_UNLIKELY(pc >= 0xFFFFFF00u)) return;            // a return mark of the runtime's
         if (SH2_UNLIKELY(!SH2_IS_WRAM_H(pc) && !SH2_IS_WRAM_L(pc))) {
+            if (c.cpu == 0 && (blood_step(c) || voice_step(c))) continue;   // a place of ours, which the game returns into
             uint32_t f = fold(pc);
             if (f != pc) { c.pc = f; continue; }
             sh2_call_unknown(c, pc);
             continue;
         }
         if (SH2_UNLIKELY(pc == g_boot) && !first && c.cpu == 0) sh2_program_start(c, pc);
-        if (c.cpu == 0) { if (SH2_UNLIKELY(g_sh2_state_due)) sf3_state_point(c); if (SH2_UNLIKELY(g_calls_to != nullptr)) ++g_calls[{pc, c.pr}]; }
+        if (SH2_UNLIKELY(pc == title) && c.cpu == 0 && c.imask < 15 && smpc_reset_waits()) { sh2_sleep(c, pc); continue; }
+        if (c.cpu == 0) { g_trail[g_trail_n & 63][0] = pc; g_trail[g_trail_n++ & 63][1] = c.pr; if (SH2_UNLIKELY(g_sh2_state_due)) sf3_state_point(c); if (SH2_UNLIKELY(g_calls_to != nullptr)) ++g_calls[{pc, c.pr}]; if (SH2_UNLIKELY(pc == g_ask)) tune_flag(c); if (SH2_UNLIKELY(pc == clears) && voice_end(c)) continue; }
         else {
             g_slave_at = pc;
             g_slave_plain = g_sh2_interp_only || std::find(g_wait.begin(), g_wait.end(), pc) != g_wait.end();
@@ -243,7 +437,8 @@ void sh2_run(SH2Context& c) {
         }
         if (!g_sh2_interp_only && !(pc & 0x20000001u)) {
             Loaded* l = g_page[page_of(pc)];
-            if (l && l != last && (pc - l->m->base >= l->m->size || !sampled(l->m))) l = nullptr;
+            if (as_of != g_arrivals) { as_of = g_arrivals; last = nullptr; }
+            if (l && l != last && (pc - l->m->base >= l->m->size || !still(*l))) l = nullptr;
             if (l && pc - l->m->base >= l->m->size) l = nullptr;
             if (!l) l = find_loaded(pc);
             if (l) {
@@ -265,7 +460,13 @@ bool sh2_lookup(uint32_t a) {
 const char* sh2_loaded_name(uint32_t a) {
     setup();
     Loaded* l = g_page[page_of(a)];
-    return l && a - l->m->base < l->m->size && sampled(l->m) ? l->m->name : nullptr;
+    return l && a - l->m->base < l->m->size && still(*l) ? l->m->name : nullptr;
+}
+// Also where nothing has run yet since the memory was replaced: all of the program's code is compared then.
+const char* sh2_name_at(uint32_t a) {
+    if (const char* n = sh2_loaded_name(a)) return n;
+    for (uint16_t i : g_can[page_of(a)]) if (const SH2Module* m = g_mods[i].m; a - m->base < m->size && matches(m)) return m->name;
+    return nullptr;
 }
 void sh2_report(const char* path) {
     if (g_calls_to) if (FILE* f = std::fopen(g_calls_to, "w")) { for (auto& [k, n] : g_calls) std::fprintf(f, "%08X %08X %u\n", k.first, k.second, n); std::fclose(f); }

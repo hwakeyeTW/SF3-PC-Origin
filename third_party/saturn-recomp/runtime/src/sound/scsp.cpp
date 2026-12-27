@@ -227,7 +227,27 @@ void compute_lfo(Slot& s) {
     s.alfo.scale = g_ascale[s.alfos()];
 }
 
+// SF3-PC-Origin: a slot that is still heard and is given another sound, or comes to its sample's end, would stop at one
+// blow, a click. What it was at dies away within about a millisecond instead, in the mix alone.
+struct Tail { float last = 0, carry = 0; bool on = false, keyed = false, other = false, still = false; } g_tail[32];
+
+// SF3-PC-Origin: scenario 3 makes the sea out of noise: a short sample whose pitch and loudness both jump about at random as far as
+// they can, swelling slowly. Played as it is that is a hiss with nothing of water in it. A wave is dull while it is far and brightens as
+// it breaks, so for the mix it goes through two low-passes that open with its envelope; and its noise is a new number for every sample,
+// where the table above goes round seven times a second. Nothing else was met that is of this kind: the first seconds of every scene, and the spells.
+struct Sea { float a = 0, b = 0; } g_sea[32];
+bool is_sea(const Slot& s) { return (s.r[9] & 0x3FF) == 0x3FF && s.lpctl() == 3 && s.ar_r() <= 8; }
+float sea(int i, float x, float eg) {
+    const float w = 6.2831853f * (250 + 2200 * eg) / 44100, k = w / (1 + w);
+    Sea& f = g_sea[i];
+    f.a += k * (x - f.a);
+    f.b += k * (f.a - f.b);
+    return f.b * 4;                              // about as loud as before
+}
+
 void key_on(Slot& s) {
+    g_tail[&s - g_slot].keyed = true;
+    g_tail[&s - g_slot].still = false;
     s.active = true;
     s.pos = 0;
     s.backwards = false;
@@ -238,8 +258,16 @@ void key_on(Slot& s) {
     s.eg_vol = 0x17F << kEgShift;               // MAME's starting point for the attack
 }
 
+// SF3-PC-Origin: the attack counts in amplitude and the rest in decibels, so a sound let go while it still rises must go on
+// from the same loudness, not fall at one blow.
+void leave_attack(Slot& s, int to) {
+    if (s.eg_state == EG_ATTACK && !s.eghold() && !s.sdir())
+        s.eg_vol = std::clamp((int)std::lround(0x3FF + 32.0f / 3.0f * 20.0f * std::log10(std::max(1, s.eg_vol >> kEgShift) / 1024.0f)), 1, 0x3FF) << kEgShift;
+    s.eg_state = to;
+}
+
 void key_off(Slot& s) {
-    if (s.active) s.eg_state = EG_RELEASE;
+    if (s.active) leave_attack(s, EG_RELEASE);
 }
 
 // The envelope, one sample on: the gain to apply
@@ -268,6 +296,8 @@ float eg_step(Slot& s) {
     return g_eg_gain[s.eg_vol >> kEgShift];
 }
 
+uint32_t noise() { return g_noise = g_noise * 1103515245u + 12345u; }
+
 int lfo_next(Lfo& l, bool reset) {
     if (reset) l.phase = 0;
     else l.phase += l.step;
@@ -276,8 +306,7 @@ int lfo_next(Lfo& l, bool reset) {
 
 int32_t read_sample(const Slot& s, int64_t idx) {
     if (s.ssctl() == 1) {                       // noise
-        g_noise = g_noise * 1103515245u + 12345u;
-        return (int16_t)(g_noise >> 16);
+        return (int16_t)(noise() >> 16);
     }
     if (s.ssctl() != 0) return 0;
     int32_t v;
@@ -291,8 +320,9 @@ int32_t read_sample(const Slot& s, int64_t idx) {
     return v;
 }
 
-// One sample of a slot, after the envelope and the level LFO, before TL
-int32_t slot_sample(Slot& s) {
+// One sample of a slot, after the envelope and the level LFO, before TL. SF3-PC-Origin: `fine` the same without the steps of 16 bits,
+// for the mix; the whole numbers are the chip's, which FM needs to the last bit
+int32_t slot_sample(Slot& s, float& fine) {
     int64_t lsa = (int64_t)s.lsa() << kShift, lea = (int64_t)s.lea() << kShift;
     int64_t idx = s.pos >> kShift;
     if (s.mdl() >= 5) {                         // FM: the address moved by two earlier outputs
@@ -300,13 +330,18 @@ int32_t slot_sample(Slot& s) {
         idx += (m << 10) >> (0x1A - s.mdl());
     }
     int32_t frac = (int32_t)(s.pos & ((1 << kShift) - 1));
-    int32_t a = read_sample(s, idx), b = read_sample(s, idx + (s.backwards ? -1 : 1));
+    // SF3-PC-Origin: the position lies between idx and the one after it whichever way it moves
+    int32_t a = read_sample(s, idx), b = read_sample(s, idx + 1);
     int32_t v = (int32_t)(((int64_t)a * ((1 << kShift) - frac) + (int64_t)b * frac) >> kShift);
+    fine = (float)a + (float)(b - a) * ((float)frac / (float)(1 << kShift));
 
     int64_t step = step_of(s);
-    if (s.plfos()) step = step * s.plfo.scale[lfo_next(s.plfo, s.lfore()) + 128] / 256;
+    if (s.plfos()) {
+        const int p = lfo_next(s.plfo, s.lfore());
+        step = step * s.plfo.scale[(is_sea(s) ? 127 - (int)(noise() >> 16 & 0xFF) : p) + 128] / 256;
+    }
     s.pos += s.backwards ? -step : step;
-    if (!s.backwards && s.pos >= lsa && s.lpslnk() && s.eg_state == EG_ATTACK) s.eg_state = EG_DECAY1;
+    if (!s.backwards && s.pos >= lsa && s.lpslnk() && s.eg_state == EG_ATTACK) leave_attack(s, EG_DECAY1);
     switch (s.lpctl()) {
     case 0:                                     // no loop: stop at the end
         if (s.pos >= lea && s.pos >= lsa) s.active = false;
@@ -324,8 +359,16 @@ int32_t slot_sample(Slot& s) {
         break;
     }
     if (s.sdir()) return v;                     // direct: no envelope, no LFO
-    if (s.alfos()) v = v * s.alfo.scale[lfo_next(s.alfo, s.lfore())] / 256;
-    return (int32_t)(v * eg_step(s));
+    if (s.alfos()) {
+        const int p = lfo_next(s.alfo, s.lfore());
+        const int k = s.alfo.scale[is_sea(s) ? (int)(noise() >> 16 & 0xFF) : p];
+        v = v * k / 256;
+        fine = fine * (float)k / 256.0f;
+    }
+    float eg = eg_step(s);
+    fine *= eg;
+    if (is_sea(s)) fine = sea((int)(&s - g_slot), fine, eg);
+    return (int32_t)(v * eg);
 }
 
 // ---- the DSP (after MAME's scspdsp.cpp) -----------------------------------------------------
@@ -513,7 +556,13 @@ void write16(uint32_t off, uint16_t v, uint16_t mask) {
         Slot& s = g_slot[off >> 5];
         int w = off >> 1 & 15;
         if (w >= 12) return;
+        uint16_t was = s.r[w];
         s.r[w] = (uint16_t)((s.r[w] & ~mask) | (v & mask));
+        if (s.active && s.eg_state == EG_RELEASE && (w == 0 ? (was ^ s.r[w]) & 0x7FF : (w == 1 || w == 6 || w == 11) && was != s.r[w]))
+        {                                       // made ready for its next sound: until that starts there is nothing right to hear
+            g_tail[off >> 5].other = true;
+            if (w < 2) g_tail[off >> 5].still = true;
+        }
         if (w == 0 && (s.r[0] & 0x1000)) {      // KYONEX: every slot takes its KYONB
             s.r[0] &= ~0x1000;
             for (Slot& t : g_slot) {
@@ -521,10 +570,10 @@ void write16(uint32_t off, uint16_t v, uint16_t mask) {
                 if (kb && !t.keyed) {
                     key_on(t);
                     sat_trace("SCSP key on %2d: SA %05X LSA %04X LEA %04X LP %d %s OCT %d FNS %03X TL %02X DISDL %d DIPAN %02X "
-                              "IMXL %d ISEL %d EFSDL %d EFPAN %02X AR %d D1R %d D2R %d RR %d DL %d MDL %d", (int)(&t - g_slot),
+                              "IMXL %d ISEL %d EFSDL %d EFPAN %02X AR %d D1R %d D2R %d RR %d DL %d MDL %d LFO %04X", (int)(&t - g_slot),
                               t.sa(), t.lsa(), t.lea(), t.lpctl(), t.pcm8() ? "8" : "16", t.oct(), t.fns(), t.tl(), t.disdl(),
                               t.dipan(), t.imxl(), t.isel(), t.efsdl(), t.efpan(), t.ar_r(), t.d1r_r(), t.d2r_r(), t.rr_r(),
-                              t.dl_r(), t.mdl());
+                              t.dl_r(), t.mdl(), t.r[9]);
                 }
                 else if (!kb && t.keyed) key_off(t);
                 t.keyed = kb;
@@ -629,7 +678,7 @@ uint32_t scsp_active_slots() {
     return m;
 }
 
-void scsp_sample(int16_t exts_l, int16_t exts_r, int16_t out[2]) {
+void scsp_sample(int16_t exts_l, int16_t exts_r, float out[2]) {
     // the timers, then this sample's interrupt
     for (Timer& t : g_timer) {
         if (g_samples & ((1u << t.ctl) - 1)) continue;
@@ -644,15 +693,26 @@ void scsp_sample(int16_t exts_l, int16_t exts_r, int16_t out[2]) {
     float l = 0, r = 0;
     for (Slot& s : g_slot) {
         int32_t stacked = 0;
+        float direct = 0;
+        const bool on = s.active;
         if (s.active) {
-            int32_t v = slot_sample(s);
+            float fine = 0;
+            int32_t v = slot_sample(s, fine);
             float tl = g_tl_gain[s.tl()];
-            float lv = (float)v * tl;
-            l += lv * g_sdl_gain[s.disdl()] * g_pan_l[s.dipan()];
-            r += lv * g_sdl_gain[s.disdl()] * g_pan_r[s.dipan()];
+            float lv = fine * tl;
+            direct = lv * g_sdl_gain[s.disdl()];
             if (s.imxl()) g_dsp.mixs[s.isel()] += (int32_t)(lv * g_sdl_gain[s.imxl()] * 16.0f);   // 20 bits
-            stacked = (int32_t)(2.0f * (s.sdir() ? (float)v : lv));   // MAME's scale for FM
+            stacked = (int32_t)(2.0f * (s.sdir() ? (float)v : (float)v * tl));   // MAME's scale for FM
         }
+        Tail& t = g_tail[&s - g_slot];
+        if (t.still) direct = 0;
+        if (t.keyed || t.other || (t.on && !on)) { t.carry = t.last - (t.keyed ? 0 : direct); t.keyed = t.other = false; }
+        t.on = on;
+        direct += t.carry;
+        t.last = direct;
+        t.carry = std::fabs(t.carry) < 1 ? 0 : t.carry * 0.97f;
+        l += direct * g_pan_l[s.dipan()];
+        r += direct * g_pan_r[s.dipan()];
         if (!s.stwinh()) g_stack[g_stack_pos] = stacked;
         g_stack_pos = (g_stack_pos + 1) & 63;
     }
@@ -673,9 +733,9 @@ void scsp_sample(int16_t exts_l, int16_t exts_r, int16_t out[2]) {
     }
     float mv = g_mvol[g_com[0] & 15];
     // 27/32 of the mix, as Mednafen scales the SCSP's output.
-    auto dac = [](float v) { return (int16_t)((std::clamp((int32_t)v, -32768, 32767) * 27 + 16) >> 5); };
-    out[0] = dac(l * mv);
-    out[1] = dac(r * mv);
+    // SF3-PC-Origin: not cut to 16 bits here, where loud spells go far beyond them (limiter.h does it at the way out).
+    out[0] = l * mv * (27.0f / 32 / 32768);
+    out[1] = r * mv * (27.0f / 32 / 32768);
 }
 
 // An LFO's tables by their number among the tables of their kind.
@@ -699,4 +759,5 @@ void scsp_state(State& s) {
     }
     s(g_com), s(g_timer), s(g_scieb), s(g_scipd), s(g_scilv), s(g_mcieb), s(g_mcipd), s(g_main_line);
     s(g_samples), s(g_stack), s(g_stack_pos), s(g_dsp), s(g_noise), s(g_rbl), s(g_rbp), s(g_cpu_level);
+    if (s.loading) for (Tail& t : g_tail) { t.other = true; t.keyed = t.still = false; }       // from one moment's sound into the other's
 }

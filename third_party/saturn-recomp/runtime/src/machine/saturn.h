@@ -32,6 +32,7 @@
 
 // ---- the machine (machine.cpp) -------------------------------------------------------
 struct SaturnConfig {
+    std::string media;              // imported Media.txt, exclusive with cue
     std::string cue;                // the disc
     std::string out = ".";          // logs, pictures and dumps go here
     std::string save;               // the backup memory's file; "-": none; empty: one per game in the user's data directory
@@ -165,6 +166,9 @@ void smpc_input_script(const std::string& spec);   // "VBLANK:BUTTON+BUTTON,..."
 struct PadStep { uint64_t vblank; int pad; uint16_t pressed; };   // from VBlank on, pad (from 0) holds these bits
 std::vector<PadStep> smpc_parse_script(const std::string& spec);  // an --input script or "@FILE", in VBlank order
 bool smpc_press(const std::string& spec, std::string& error);   // "[N.]BUTTON+BUTTON" from this VBlank on
+uint16_t smpc_held();                              // what the first pad held when the game asked last
+void smpc_reset();                    // SF3-PC-Origin: a program starts: whether A+B+C+START did it
+bool smpc_reset_waits();              // ... and its first screen should wait for them to be let go
 void smpc_set_area(char symbol);                   // the disc's first area symbol (J T U B K A E L)
 
 // ---- another program playing the run (agent.cpp) ----------------------------------------
@@ -172,6 +176,9 @@ void agent_poll();                   // pause for the agent's commands, if a ste
 
 // ---- CD block (cdblock.cpp, cdrom.cpp) ------------------------------------------------
 bool cdrom_open(const std::string& cue);
+bool cdrom_open_media(const std::string& path, int scenario);
+void cdrom_keep();                                  // SF3-PC-Origin: the open disc into memory, behind the game's back
+uint64_t cdrom_kept();                               // bytes of it there now
 bool cdrom_read(uint32_t fad, uint8_t* raw2352);      // false outside the disc
 bool cdrom_is_audio(uint32_t fad);
 struct CdTrack { uint32_t fad, ctrladr; };

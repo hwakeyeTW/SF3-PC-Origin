@@ -1,10 +1,11 @@
 """Converts a player's disc:  python converter/convert.py games/sc3jp.json DISC.cue OUT_DIR
 
 Writes one or more .cpp per program and modules.cpp, and returns nothing of the game to the source tree."""
-import binascii, json, os, re, sys, time
+import binascii, json, os, re, struct, sys, time
 from concurrent.futures import ProcessPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from image import Disc, DiscError
+from say import say
 import analyze, emit, native
 
 
@@ -19,6 +20,8 @@ def programs(game, disc):
             if f.startswith(s['prefix']) and f.endswith('.BIN') and f not in game['programs']:
                 out.append((f[:-4], disc.read(names[f]), int(s['base'], 16)))
     for c in game.get('containers', ()):
+        if c['file'] not in names:
+            raise DiscError('光碟缺少必要程式容器：' + c['file'])
         d, n = disc.read(names[c['file']]), int(c['chunk'], 16)
         for i in range(0, len(d), n):
             out.append(('%s%02X' % (c['prefix'], i // n), d[i:i + n], int(c['base'], 16)))
@@ -47,19 +50,19 @@ def write(job):
     return p.name, files, entries, fns, len(p.code)
 
 
-def main(gamefile, cue, out, *missed):
+def main(gamefile, cue, out, *missed, disc=None):
     """out: a folder for C++, or a file NAME.sf3 for machine code"""
     machine = out.endswith('.sf3')
     t0 = time.time()
     game = json.load(open(gamefile, encoding='utf-8'))
-    disc = Disc(cue)
+    disc = disc or Disc(cue)
     if disc.ident() != (game['product'], game['version']):
-        raise DiscError('這張光碟是 %s %s，需要的是 %s %s' % (*disc.ident(), game['product'], game['version']))
+        raise DiscError(say('這張光碟是 %s %s，需要的是 %s %s', 'このディスクは %s %s です。必要なのは %s %s です') % (*disc.ident(), game['product'], game['version']))
     progs = programs(game, disc)
     crc = 0
     for n, d, b in progs: crc = binascii.crc32(d, crc)
     if game.setdefault('sum', '%08X' % crc) != '%08X' % crc:
-        raise DiscError('這份映像檔裡的遊戲程式和原版光碟不同（可能已套用過補丁），請使用未修改的原版映像檔')
+        raise DiscError(say('這份映像檔裡的遊戲程式和原版光碟不同（可能已套用過補丁），請使用未修改的原版映像檔', 'イメージ内のゲームプログラムが元のディスクと異なります（パッチ適用済みの可能性があります）。変更していないイメージをお使いください'))
     # name -> entry points the analysis does not find by itself: those kept in the game file (only addresses), and those
     # the interpreter had to run (sh2_report), which are added to it
     learned = {k: {int(a, 16) for a in v} for k, v in game.get('seeds', {}).items()}
@@ -128,6 +131,18 @@ def main(gamefile, cue, out, *missed):
 
 if __name__ == '__main__':
     try:
-        main(*sys.argv[1:])
-    except DiscError as e:
+        if sys.argv[2:3] == ['--recompile']:
+            import media
+            if len(sys.argv) != 5:
+                raise DiscError('convert.py GAME.json --recompile LIVE_DIR STAGE_DIR')
+            media.recompile(sys.argv[1], sys.argv[3], sys.argv[4], main)
+        elif sys.argv[3:4] in (['--media'], ['--stage']):
+            import media
+            args = sys.argv[1:]
+            replace = args[2] == '--media' and args[-1] == '--replace'
+            if replace: args = args[:-1]
+            media.install(*args, main, replace=replace)
+        else:
+            main(*sys.argv[1:])
+    except (DiscError, OSError, ValueError, struct.error) as e:
         sys.exit('ERROR ' + str(e))

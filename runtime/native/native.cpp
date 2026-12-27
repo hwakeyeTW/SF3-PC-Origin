@@ -3,6 +3,8 @@
 #include "saturn/sh2.h"
 #include "sf3.h"
 #include <windows.h>
+#include "imported.h"
+#include "update.h"
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -127,11 +129,45 @@ bool load(const std::string& path) {
 }
 }
 
+// Keep the actual media root open without delete sharing before validating
+// and loading the program; Data files may be opened much later in gameplay.
+static imported::DirectoryHold g_media_hold;
 // Which game: --game FILE on the command line (the launcher starts this program again with it), before anything else runs.
 static const bool g_loaded = [] {
+    if (!update_startup() || update_handoff_pending()) return false;
+    // The native program has no coverage counters. Do not validate/open any
+    // game or media for this unsupported diagnostic; parse_args reports it.
+    // The argument grammar uses a single value for every option except these
+    // flags. In particular a literal "--coverage" as a value is not an option.
+    for (int i = 1; i < __argc; ++i) {
+        const char* a = __argv[i];
+        if (!std::strcmp(a, "--coverage")) return false;
+        static const char* const switches[] = {
+            "--trace", "--realtime", "--accurate-drive", "--headless", "--launcher",
+            "--fullscreen", "--interp", "--interp-only", "--faces", "--gpu-late-memory",
+            "--no-water-fix", "--gpu-soft-sprites"
+        };
+        bool flag = false;
+        for (const char* s : switches) if (!std::strcmp(a, s)) { flag = true; break; }
+        if (!flag) ++i;
+    }
+    const char* media = nullptr;
+    for (int i = 1; i + 1 < __argc; ++i)
+        if (!std::strcmp(__argv[i], "--media")) media = __argv[i + 1];
     for (int i = 1; i + 1 < __argc; ++i)
         if (!std::strcmp(__argv[i], "--game")) {
-            if (load(__argv[i + 1])) return true;
+            if (media) {
+                auto dir = imported::path(media).parent_path();
+                if (!g_media_hold.open(dir.empty() ? imported::fs::path(L".") : dir)) return false;
+            }
+            const auto* title = media ? cdrom_validate_media(media, __argv[i + 1]) : nullptr;
+            if (media && !title) return false;
+            if (load(__argv[i + 1])) {
+                if (!title || sf3_media::matches(*title, g_sf3_scenario, g_sf3_game, g_sf3_product,
+                                                g_sf3_version, g_sf3_title)) return true;
+                g_sh2_nmodules = 0; // the actually loaded program must match the validated manifest
+                return false;
+            }
             std::fprintf(stderr, "sf3: %s cannot be used; convert the disc again\n", __argv[i + 1]);
             return false;
         }
