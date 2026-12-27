@@ -76,7 +76,7 @@ int wmain(int argc, wchar_t** argv) {
     bool unpacked=false, committing=false, bad_progress=false;
     work.get = [&](const std::string& url, const Take& take) {
         const bool info = url == latest;
-        if (!info && url != asset) return FetchResult::Failed;
+        if (!info && !update_request_allowed(url)) return FetchResult::Failed;
         if (info) {
             if (mode == L"no-release") return FetchResult::NotFound;
             if (mode == L"check-cancel") return FetchResult::Cancelled;

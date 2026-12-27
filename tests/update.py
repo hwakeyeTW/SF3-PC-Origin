@@ -256,6 +256,13 @@ def main():
     c(expect=3,tag='fork-v1.0.0')
     c(expect=7,tag='fork-v0.99.9')
     c('look',0,tag='fork-v1.1.0',flags='1.1.0 0 0')
+    # Release qualification and the persistent journal use the same INT_MAX
+    # component limit. Exercise both a complete transaction and crash recovery.
+    c(expect=0,tag='fork-v2147483647.0.0')
+    c('interrupt',9,tag='fork-v2147483647.2147483647.2147483647')
+    for component in ('2147483648','4294967295'):
+        for tag in (f'fork-v{component}.0.0',f'fork-v1.{component}.0',f'fork-v1.0.{component}'):
+            c(expect=4,tag=tag)  # no download, no staging, no player changes
     c('no-release',5); c('no-release-with-body',4)
     c('check-cancel',6); c('check-fail',4)
     for fields in (lambda m:m.update(prerelease=True),lambda m:m.update(draft=True),

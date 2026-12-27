@@ -153,7 +153,8 @@ struct Reader {
     }
 };
 
-using Version = std::array<uint32_t, 3>;
+// Use the same signed-integer version domain as the transaction journal.
+using Version = std::array<int, 3>;
 bool version(std::string_view s, Version& out) {
     for (size_t i = 0; i < out.size(); ++i) {
         const size_t n = s.find('.');
