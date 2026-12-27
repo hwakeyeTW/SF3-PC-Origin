@@ -33,6 +33,29 @@ def python(to):
     open(to + 'python%s._pth' % v, 'w').write('python%s.zip\n.\n' % v)
 
 
+def release_basename(exe):
+    """Read the updater's naming contract and reject a stale build before touching dist."""
+    with open('runtime/include/version.h', encoding='utf-8') as f:
+        header = f.read()
+
+    def literal(name, pattern):
+        defs = re.findall(r'^#define[ \t]+' + name + r'[ \t]+(.+)$', header, re.MULTILINE)
+        match = re.fullmatch(r'"(' + pattern + r')"', defs[0].strip()) if len(defs) == 1 else None
+        if not match: sys.exit('Invalid release definition: ' + name)
+        return match[1]
+
+    part = r'(?:0|[1-9][0-9]{0,9})'
+    version = literal('SF3_VERSION', part + r'(?:\.' + part + r'){2}')
+    if any(int(n) > 2147483647 for n in version.split('.')): sys.exit('Invalid SF3_VERSION')
+    tag = literal('SF3_TAG_PREFIX', r'[a-z0-9][a-z0-9-]{0,60}-v') + version
+    prefix = literal('SF3_ASSET_PREFIX', r'[A-Za-z0-9][A-Za-z0-9-]{0,60}-')
+    with open(exe, 'rb') as f:
+        program = f.read()
+    if tag.encode('ascii') + b'\0' not in program or prefix.encode('ascii') not in program:
+        sys.exit('Build first: native.exe does not match the release channel/version ' + tag)
+    return prefix + tag
+
+
 def main():
     protected = ['discs', 'saves', 'settings.ini', 'games/imported', 'games/*.sf3', 'games/*.faces',
                  'games/*.blood', 'games/*.stage-*', 'games/*.rollback', 'games/*.new',
@@ -44,7 +67,9 @@ def main():
     if os.path.isdir(OUT):
         # A player can add files anywhere. Never recursively replace a used directory.
         if os.listdir(OUT): sys.exit('Package directory is not empty; move it away before rebuilding.')
-    copy('build/native/native.exe', OUT + 'SF3-PC-Origin.exe')
+    exe = 'build/native/native.exe'
+    basename = release_basename(exe)
+    copy(exe, OUT + 'SF3-PC-Origin.exe')
     for f in CONVERTER: copy('converter/%s.py' % f, OUT + 'converter/%s.py' % f)
     python(OUT + 'converter/python/')
     for name in ('sc1jp', 'sc2jp', 'sc3jp', 'scpjp', 'portraits'):
@@ -63,10 +88,9 @@ def main():
     if bad: sys.exit(str(bad))
     n = sum(os.path.getsize(f) for f in glob.glob(OUT + '**/*', recursive=True) if os.path.isfile(f))
     print(OUT, n >> 20, 'MB')
-    if '--zip' in sys.argv:                     # its name is what a player's program looks for (runtime/native/update.cpp)
-        v = re.search(r'SF3_VERSION "([\d.]+)"', open('runtime/include/version.h').read())[1]
-        assert v.encode() in open('build/native/native.exe', 'rb').read(), 'build first: the program is not v' + v
-        shutil.make_archive('dist/SF3-PC-Origin_fork-v' + v, 'zip', 'dist', 'SF3-PC-Origin'); print('dist/SF3-PC-Origin_fork-v%s.zip' % v)
+    if '--zip' in sys.argv:
+        archive = 'dist/' + basename
+        shutil.make_archive(archive, 'zip', 'dist', 'SF3-PC-Origin'); print(archive + '.zip')
 
 
 if __name__ == '__main__':

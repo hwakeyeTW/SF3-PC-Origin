@@ -11,7 +11,7 @@ SF3-PC-Origin 安裝說明
 一、準備：套件、電腦與遊戲來源
 --------------------------------
 
-請從本 Fork 的 GitHub Releases（https://github.com/hwakeyeTW/SF3-PC-Origin/releases）取得 SF3-PC-Origin_fork-v1.0.0.zip 玩家套件。GitHub 的 Source code / Download ZIP 是原始碼，不能直接當成玩家套件使用；上游的 Releases 是上游自己的版本，不包含本 Fork 的免光碟改動。
+請從本 Fork 的 GitHub Releases（https://github.com/hwakeyeTW/SF3-PC-Origin/releases）選擇標籤 hwakeye-mod-v1.0.0 下的 SF3-PC-Origin-hwakeye-mod-v1.0.0.zip 玩家套件。GitHub 的 Source code / Download ZIP 是原始碼，不能直接當成玩家套件使用；上游的 Releases 是上游自己的版本，不包含本 Fork 的免光碟改動。
 
 • 電腦：Windows 10 或 11（64 位元），支援 Direct3D 11 的顯示卡；未驗證所有硬體和驅動組合。
 • 程式：以整個套件資料夾使用，含 SF3-PC-Origin.exe、converter/（內附 Python）、games/（作品描述檔）、lang/、licenses/ 及說明文件。一般玩家不需另裝 Python、開發工具或使用命令列。
@@ -102,7 +102,7 @@ SF3-PC-Origin 安裝說明
     • 遊戲移動位置時：關閉程式後連同 Launcher、作品資料目錄、設定、存檔及可選頭像一起搬移，保持資料夾內相對位置。
 
 v1.0.0 起在啟動器按「檢查更新…」，選「立即檢查更新」。勾選「開啟程式時自動檢查新版」可在啟動時查詢，預設關閉。發現新版時，請確認版本、大小及注意事項再決定是否下載；預設不安裝。下載期間可依畫面提示取消，正式替換程式時請耐心等待，不要強制結束。完成後程式會重新啟動。線上更新只替換程式套件檔案，不會自動重編或重新匯入遊戲，也不能取代自己的備份。
-舊版沒有本 Fork 更新器時，請依前述手動更新方式從本 Fork 的 Releases 取得完整套件，不要使用上游的更新器。無法連線或沒有新版不會妨礙遊玩既有作品。
+舊版若沒有本 Fork 更新器，或無法辨識 hwakeye-mod 發行通道（即使顯示相同版號），請從本 Fork 的 Releases 取得完整套件，依前述手動更新方式保留已匯入作品、存檔與設定；不要使用上游的更新器。無法連線或沒有新版不會妨礙遊玩既有作品。
 若更新中斷或顯示需要復原，請保存整個安裝資料夾及 update/（如果存在），再依啟動器提示重新開啟確認。若程式無法安全啟動，不要任意刪掉回復資料或覆寫舊安裝；必要時在另一個資料夾還原自己的完整備份，再確認作品及存檔。
 
 依舊安裝狀態選擇下列方式，不必全部重裝：
