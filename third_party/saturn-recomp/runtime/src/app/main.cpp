@@ -39,7 +39,7 @@
 // (agent.cpp): it steps VBlanks, presses the pads, reads memory and frames.
 // --coverage writes every recompiled function, with its module, address, instruction count and
 // whether it ran, when the run ends, an error that ends it included; --checkpoint SECONDS writes it again every
-// SECONDS of the host's time. --video writes the run's pictures and sound as an MP4 through ffmpeg, an
+// SECONDS of the host's time. The native file-based build has no coverage counters. --video writes the run's pictures and sound as an MP4 through ffmpeg, an
 // error that ends it included (movie.cpp). --modem fits a NetLink modem (modem.cpp): "line" with nothing on
 // its line, or a TCP line on which every number dialled calls HOST:PORT and a connection to PORT rings.
 // --other-disc CUE with --from-other PATH=OTHERPATH,... and --track-from-other N,... plays those files and
@@ -69,6 +69,7 @@
 // --after gives the window's menu Save files, which writes "saves" to FILE and quits, for a launcher to
 // open its save files once the run has ended.
 #include "saturn.h"
+#include "saturn/coverage.h"
 #include "text.h"
 #include "tune.h"
 #include "sf3.h"
@@ -113,7 +114,14 @@ static int parse_args(SaturnConfig& cfg, bool& launcher, int argc, char** argv) 
         else if (!std::strcmp(a, "--starts") && more) cfg.stop_starts = std::atoi(argv[++i]);
         else if (!std::strcmp(a, "--trace")) cfg.trace = true;
         else if (!std::strcmp(a, "--peek") && more) cfg.peek = argv[++i];
+#ifdef SF3_NATIVE
+        else if (!std::strcmp(a, "--coverage")) {
+            std::fprintf(stderr, "--coverage is unsupported by the native build (no function coverage counters).\n");
+            return 2;
+        }
+#else
         else if (!std::strcmp(a, "--coverage") && more) cfg.coverage = argv[++i];
+#endif
         else if (!std::strcmp(a, "--checkpoint") && more) cfg.checkpoint = std::atoi(argv[++i]);
         else if (!std::strcmp(a, "--log") && more) {
             const char* log = argv[++i];
@@ -235,6 +243,10 @@ int main(int argc, char** argv) {
         return sf3_launcher();
     }
 #endif
+    if (!cfg.coverage.empty() && !sh2_coverage_available(g_sh2_modules, g_sh2_nmodules)) {
+        std::fprintf(stderr, "--coverage requires recompiled function coverage counters.\n");
+        return 2;
+    }
     if (cfg.media.empty() && cfg.cue.empty() && cfg.headless) { std::fprintf(stderr, "saturn: --cue is required\n"); return 2; }
     lang_load(exe_dir() + "lang/", g_sf3_game);  // SF3-PC-Origin
 #ifdef SF3_NATIVE

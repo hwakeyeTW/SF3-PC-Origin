@@ -133,6 +133,22 @@ bool load(const std::string& path) {
 static imported::DirectoryHold g_media_hold;
 // Which game: --game FILE on the command line (the launcher starts this program again with it), before anything else runs.
 static const bool g_loaded = [] {
+    // The native program has no coverage counters. Do not validate/open any
+    // game or media for this unsupported diagnostic; parse_args reports it.
+    // The argument grammar uses a single value for every option except these
+    // flags. In particular a literal "--coverage" as a value is not an option.
+    for (int i = 1; i < __argc; ++i) {
+        const char* a = __argv[i];
+        if (!std::strcmp(a, "--coverage")) return false;
+        static const char* const switches[] = {
+            "--trace", "--realtime", "--accurate-drive", "--headless", "--launcher",
+            "--fullscreen", "--interp", "--interp-only", "--faces", "--gpu-late-memory",
+            "--no-water-fix", "--gpu-soft-sprites"
+        };
+        bool flag = false;
+        for (const char* s : switches) if (!std::strcmp(a, s)) { flag = true; break; }
+        if (!flag) ++i;
+    }
     const char* media = nullptr;
     for (int i = 1; i + 1 < __argc; ++i)
         if (!std::strcmp(__argv[i], "--media")) media = __argv[i + 1];

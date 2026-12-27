@@ -29,6 +29,7 @@
 // entry on a fresh host stack: the old program's C++ frames do not pile up
 // under the new one.
 #include "saturn.h"
+#include "saturn/coverage.h"
 #include "sf3.h"
 #include "modem.h"
 #include "host.h"
@@ -536,6 +537,10 @@ void machine_state(State& s) {
 // Written whole and then renamed over the last, so a reader never sees half a file.
 static void write_coverage(const std::string& path) {
     if (path.empty()) return;
+    if (!sh2_coverage_available(g_sh2_modules, g_sh2_nmodules)) {
+        sat_note("coverage: function coverage counters unavailable");
+        return;
+    }
     std::string part = path + ".part";
     FILE* f = std::fopen(part.c_str(), "w");
     if (!f) { sat_note("coverage: cannot write %s", part.c_str()); return; }
@@ -667,6 +672,10 @@ void sh2_program_start(SH2Context& c, uint32_t addr) {
 }
 
 int saturn_main(const SaturnConfig& cfg) {
+    if (!cfg.coverage.empty() && !sh2_coverage_available(g_sh2_modules, g_sh2_nmodules)) {
+        std::fprintf(stderr, "--coverage requires recompiled function coverage counters.\n");
+        return 2;
+    }
     g_cfg = cfg;
     g_t0 = std::chrono::steady_clock::now();
     mmio_watch(cfg.watch_lo, cfg.watch_hi);
