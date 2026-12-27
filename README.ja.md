@@ -72,7 +72,7 @@
 ## 開発者の方へ
 
 変換プログラムは SH-2 の機械語を x64 の機械語へ直接変換します。遊ぶ側のパソコンに開発ツールは要りません。
-仕組み、ビルド、テストの詳しい説明は[中国語の README](README.md) にあります。
+仕組みとビルド手順は[繁体字中国語の README](README.md)、合成データ・インポート済みデータ・従来の CUE を使い分けるテスト手順は[開発者向けテスト](README.md#檢查)を参照してください。
 
     python -X utf8 build.py native          # 本体 build/native/native.exe（Visual Studio 2022 Build Tools）
     python -X utf8 tools/package.py --zip   # 配布用の zip
