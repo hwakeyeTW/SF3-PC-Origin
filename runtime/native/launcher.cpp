@@ -6,6 +6,7 @@
 #include "imported.h"
 #include "version.h"
 #include "ui.h"
+#include "update.h"
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
@@ -18,6 +19,7 @@
 #include <cstring>
 #include <cstdio>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -28,15 +30,16 @@ using Microsoft::WRL::ComPtr;
 struct Title { const char *id, *product; const wchar_t *name, *sub; };
 static const Title kTitles[4] = {{"sc1jp", "GS-9175", L"第一部　王都的巨神", L"辛比歐斯篇"}, {"sc2jp", "GS-9188", L"第二部　被盯上的神子", L"梅迪恩篇"},
                                  {"sc3jp", "GS-9203", L"第三部　冰壁的邪神宮", L"朱里安篇"}, {"scpjp", "6106979", L"特典光碟　Premium Disc", L"特別戰鬥・鑑賞・影片・第三部重繪頭像"}};
-static HWND g_wnd, g_go[4], g_make[4], g_bar, g_stop, g_saves, g_other, g_all;
+static HWND g_wnd, g_go[4], g_make[4], g_bar, g_stop, g_saves, g_update, g_other, g_all;
 static HFONT g_big, g_font, g_small, g_button;
 static int g_dpi = 96;
 static std::atomic<int> g_done;                     // percent, -1 nothing going on
 static std::atomic<bool> g_cancel;
+static std::atomic<bool> g_update_committing;
 static std::wstring g_text = L"";                   // through say() and said() only: the worker writes it, the window reads it
 static std::mutex g_text_lock;
-static bool g_closing, g_installed[4];
-enum { GO = 100, MAKE = 200, STOP = 300, SAVES = 301, MIGRATE = 650, REBUILD = 660, LANGUAGE = 304, ALL = 305, ALL_FILES = 306, ALL_DRIVES = 307, FILE_ = 400, DRIVE = 500,
+static bool g_closing, g_updating, g_installed[4];
+enum { GO = 100, MAKE = 200, STOP = 300, SAVES = 301, UPDATE = 302, UPDATE_NOW = 303, UPDATE_AUTO = 308, MIGRATE = 650, REBUILD = 660, LANGUAGE = 304, ALL = 305, ALL_FILES = 306, ALL_DRIVES = 307, FILE_ = 400, DRIVE = 500,
        WM_DONE = WM_APP + 1, WM_COMMIT = WM_APP + 2, WM_ASK = WM_APP + 3, ASK_LATER = -1 };
 static int px(int v) { return MulDiv(v, g_dpi, 96); }
 
@@ -47,7 +50,7 @@ static void say(const std::wstring& s) { std::lock_guard<std::mutex> l(g_text_lo
 static std::wstring said() { std::lock_guard<std::mutex> l(g_text_lock); return g_text; }
 
 // ---- the disc -----------------------------------------------------------------------------------------------------
-struct Result { bool ok; std::wstring text, note, box; bool flaw = false; int which = -1; std::string staged; };      // note: what else make() has to say, flaw: and it is nothing good; box: in a message, whatever ok is
+struct Result { bool ok; std::wstring text, note, box; bool flaw = false; int which = -1; std::string staged; int lookup = -1; Release release; bool automatic = false, restarted = false; };      // note: what else make() has to say, flaw: and it is nothing good; box: in a message, whatever ok is
 struct Run { bool on, logged; int which; double at, to; std::wstring head; };                       // several discs in one go: which one it is at, and its part of the bar
 static Run g_run;                                                                                   // the worker's own
 static void percent(int p) { g_done = g_run.on ? std::max((int)g_done, (int)(g_run.at + (g_run.to - g_run.at) * p / 100 + .001)) : p; }
@@ -478,7 +481,7 @@ static void refresh() {
         EnableWindow(g_make[i], !busy);
         SetWindowTextW(g_make[i], ok ? T(L"重新轉換…") : T(L"從光碟轉換…"));
     }
-    ShowWindow(g_bar, busy ? SW_SHOW : SW_HIDE); ShowWindow(g_stop, busy ? SW_SHOW : SW_HIDE); ShowWindow(g_saves, busy ? SW_HIDE : SW_SHOW); ShowWindow(g_all, busy ? SW_HIDE : SW_SHOW);
+    ShowWindow(g_bar, busy ? SW_SHOW : SW_HIDE); ShowWindow(g_stop, busy ? SW_SHOW : SW_HIDE); ShowWindow(g_saves, busy ? SW_HIDE : SW_SHOW); ShowWindow(g_all, busy ? SW_HIDE : SW_SHOW); ShowWindow(g_update, busy ? SW_HIDE : SW_SHOW);
     EnableWindow(g_other, !busy);
     InvalidateRect(g_wnd, nullptr, TRUE);
 }
@@ -486,7 +489,7 @@ static void speak() {                               // everything in the languag
     auto font = [](HFONT& f, int size, int weight) { if (f) DeleteObject(f); f = CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, ui_font()); };
     font(g_big, 24, 700); font(g_font, 17, 700); font(g_small, 13, 400); font(g_button, 14, 400);
     for (int i = 0; i < 4; ++i) SetWindowTextW(g_go[i], T(L"開始遊戲"));
-    SetWindowTextW(g_stop, T(L"取消")); SetWindowTextW(g_saves, T(L"匯入存檔…")); SetWindowTextW(g_all, T(L"全部轉換…"));
+    SetWindowTextW(g_stop, T(L"取消")); SetWindowTextW(g_saves, T(L"匯入存檔…")); SetWindowTextW(g_all, T(L"全部轉換…")); SetWindowTextW(g_update, T(L"檢查更新…"));
     SetWindowTextW(g_other, g_ui ? L"中文" : L"日本語");
     EnumChildWindows(g_wnd, [](HWND h, LPARAM) -> BOOL { SendMessageW(h, WM_SETFONT, (WPARAM)g_button, TRUE); return TRUE; }, 0);
     refresh();
@@ -498,6 +501,131 @@ static void work(std::function<Result()> f) {
     SetTimer(g_wnd, 1, 100, nullptr);
     std::thread([=] { auto* r = new Result(f()); PostMessageW(g_wnd, WM_DONE, 0, (LPARAM)r); }).detach();
 }
+// The updater executes the bundled extractor before swapping any files. It
+// must be cancellable and bounded independently of the disc converter.
+static bool unpack_update(const std::filesystem::path& zip, const std::filesystem::path& to) {
+    if (g_cancel) return false;
+    const std::wstring dir = wide(exe_dir()), py = dir + L"converter/python/python.exe";
+    std::wstring cmd = L"\"" + py + L"\" -X utf8 -B \"" + dir + L"converter/update.py\" \"" +
+                       zip.wstring() + L"\" \"" + to.wstring() + L"\"";
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) return false;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+    li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li)) { CloseHandle(job); return false; }
+    STARTUPINFOW si{sizeof si};
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(py.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
+                        nullptr, dir.c_str(), &si, &pi)) { CloseHandle(job); return false; }
+    const bool assigned = AssignProcessToJobObject(job, pi.hProcess) != FALSE;
+    bool ok = false;
+    if (assigned && ResumeThread(pi.hThread) != (DWORD)-1) {
+        const ULONGLONG deadline = GetTickCount64() + 300000;
+        DWORD waited;
+        while ((waited = WaitForSingleObject(pi.hProcess, 50)) == WAIT_TIMEOUT &&
+               !g_cancel && GetTickCount64() < deadline) {}
+        DWORD code = 1;
+        ok = waited == WAIT_OBJECT_0 && !g_cancel && GetExitCodeProcess(pi.hProcess, &code) && code == 0;
+    }
+    if (!ok) {
+        if (!assigned || !TerminateJobObject(job, 1)) TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, INFINITE);  // the transaction may not touch the stage while its writer is alive
+    }
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CloseHandle(job);
+    return ok;
+}
+
+static UpdateWork updater_work() {
+    UpdateWork u{};
+    u.cancelled = [] { return g_cancel.load(); };
+    u.get = [](const std::string& url, const Take& take) { return update_fetch(url, take, [] { return g_cancel.load(); }); };
+    u.unpack = unpack_update;
+    u.progress = [](int p) { g_done = std::clamp(p, 0, 100); };
+    u.committing = [](bool on) {
+        g_update_committing = on;
+        if (on) say(T(L"正在更換程式並啟動新版，請勿關閉…"));
+    };
+    return u;
+}
+static void begin_update_check(bool automatic = false) {
+    if (g_done >= 0 || saves_window()) return;
+    g_updating = true;
+    work([=] {
+        say(T(L"正在檢查更新…"));
+        Result r{true, L""};
+        r.automatic = automatic;
+        r.lookup = update_look(updater_work(), r.release);
+        return r;
+    });
+}
+static void begin_update_install(Release release) {
+    if (g_done >= 0 || saves_window()) return;
+    g_updating = true;
+    work([=] {
+        say(T(L"正在下載、驗證及準備更新…"));
+        std::wstring error;
+        const bool ok = update_do(updater_work(), release, error);
+        Result r{ok, L""};
+        if (!ok && (!g_cancel || !update_startup_allowed())) {
+            r.text = T(L"更新未完成，請稍後再試。");
+            if (!error.empty()) r.text += L"\n\n" + std::wstring(T(L"技術資訊：")) + L"\n" + error;
+        }
+        r.restarted = ok;              // true only after the actual child is ready and the transaction is committed
+        return r;
+    });
+}
+static void update_offer(HWND w, const Result& r) {
+    std::wstring message;
+    switch (r.lookup) {
+    case UPDATE_NEWEST: message = T(L"目前已是最新版。"); break;
+    case UPDATE_OLDER: message = T(L"正式發行版本比目前版本舊，未進行更新。"); break;
+    case UPDATE_NO_RELEASE: message = T(L"尚未有可下載的正式發行版本，無法判定是否為最新版。"); break;
+    case UPDATE_CANCELLED: say(T(L"已取消")); refresh(); return;
+    case UPDATE_NEW: {
+        const auto& n = r.release;
+        message = T(L"有新版 v") + wide(n.version);
+        say(message); refresh();
+        if (r.automatic && n.version == g_conf.update_skip) return;
+        std::wstring info = message + L"\n" + T(L"下載大小約 ") + std::to_wstring((n.size + 1048575) / 1048576) + L" MB\n\n";
+        if (n.reconvert) info += T(L"【注意】更新後請依發布說明，從本機資料重新編譯需要更新的作品。\n");
+        if (n.quicksaves) info += T(L"【注意】舊即時存檔可能不相容，請先在遊戲內正常存檔。\n");
+        info += T(L"請先保存遊戲進度並保留安裝備份。是否下載並安裝新版？");
+        if (!n.notes.empty()) {
+            // The release notes are data, not part of the consent question.
+            // Bound their display and strip embedded control characters.
+            info += L"\n\n" + std::wstring(T(L"發布說明摘要：")) + L"\n";
+            unsigned lines = 0;
+            size_t i = 0;
+            for (; i < n.notes.size() && i < 1000 && lines < 12; ++i) {
+                const wchar_t c = n.notes[i];
+                if (c == L'\r') continue;
+                if (c == L'\n') ++lines;
+                if (c >= 32 || c == L'\n') info += c;
+            }
+            if (i < n.notes.size()) info += L"…";
+        }
+        if (MessageBoxW(w, info.c_str(), T(L"檢查更新…"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
+            begin_update_install(n);
+        return;
+    }
+    default: message = T(L"無法取得或驗證發行資訊，未進行更新。"); break;
+    }
+    say(message); refresh();
+    if (!r.automatic) MessageBoxW(w, message.c_str(), T(L"檢查更新…"), MB_OK | MB_ICONINFORMATION);
+}
+static void update_menu() {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, UPDATE_NOW, T(L"立即檢查更新"));
+    AppendMenuW(menu, MF_STRING | (g_conf.update_check ? MF_CHECKED : MF_UNCHECKED),
+                UPDATE_AUTO, T(L"開啟程式時自動檢查新版"));
+    RECT r{}; GetWindowRect(g_update, &r);
+    const UINT chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN, r.left, r.bottom, 0, g_wnd, nullptr);
+    DestroyMenu(menu);
+    if (chosen == UPDATE_NOW) begin_update_check();
+    else if (chosen == UPDATE_AUTO) { g_conf.update_check = !g_conf.update_check; config_save(); }
+}
+
 static void begin(int i, std::string cue, wchar_t drive) {
     bool replace = existing(i);
     if (replace && MessageBoxW(g_wnd, T(L"完整驗證後取代這部作品的現有匯入資料？存檔不變。"),
@@ -625,6 +753,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     case WM_ERASEBKGND: return 1;
     case WM_TIMER: {
         SendMessageW(g_bar, PBM_SETPOS, std::max(0, (int)g_done), 0);
+        EnableWindow(g_stop, !g_update_committing);
         static std::wstring last;
         if (last != said()) { last = said(); InvalidateRect(w, nullptr, FALSE); }
         return 0;
@@ -633,7 +762,22 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
         Result* r = (Result*)b;
         KillTimer(w, 1);
         g_done = -1;
-    if (g_closing) { delete r; DestroyWindow(w); return 0; }
+        g_updating = false;
+        if (r->restarted) { delete r; DestroyWindow(w); return 0; }
+        if (!update_startup_allowed()) {
+            // Recovery or lock transfer could not be confirmed. Do not
+            // refresh/import, expose game actions or write settings now.
+            std::wstring message = T(L"目前無法安全繼續使用此安裝，啟動器將關閉。請依安裝說明恢復。");
+            if (!r->text.empty()) message += L"\n\n" + r->text;
+            delete r;
+            g_done = 0;  // keep ordinary WM_COMMAND actions disabled until exit
+            g_update_committing = true;
+            MessageBoxW(w, message.c_str(), L"SF3-PC-Origin", MB_OK | MB_ICONERROR);
+            DestroyWindow(w);
+            return 0;
+        }
+        if (g_closing) { delete r; DestroyWindow(w); return 0; }
+        if (r->lookup >= 0) { update_offer(w, *r); delete r; return 0; }
         say(r->ok || !r->text.empty() ? r->text : T(L"已取消"));
         refresh();
         if (!r->box.empty()) MessageBoxW(w, r->box.c_str(), L"SF3-PC-Origin", MB_OK | MB_ICONINFORMATION);
@@ -665,25 +809,37 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
             else MessageBoxW(w, T(L"匯入資料不完整，請重新轉換。"), L"SF3-PC-Origin", MB_OK | MB_ICONERROR);
         } else if (id >= MAKE && id < MAKE + 4) source_menu(id - MAKE);
         else if (id == SAVES) saves_window_open(w);
+        else if (id == UPDATE) update_menu();
         else if (id == LANGUAGE) {                  // the game follows; its own menu can set the two apart
             g_ui = g_conf.ui = !g_ui; g_conf.lang = !g_ui;
             config_save();
             say(L"");
             speak();
         }
-        else if (id == STOP) { g_cancel = true; say(T(L"正在取消…")); }
+        else if (id == STOP && !g_update_committing) { g_cancel = true; say(T(L"正在取消…")); }
         else if (id == ALL) all_menu();
         else if (id == ALL_FILES) pick_all();
         else if (id == ALL_DRIVES) begin_all({}, true);
         return 0;
     }
     case WM_CLOSE:
+        if (g_update_committing) { MessageBeep(MB_ICONINFORMATION); return 0; }
+        // During the updater's cancellable phase, closing cancels and waits.
+        // An extra modal question could otherwise outlive a successful
+        // handoff and keep the old process alive while the new one waits.
+        if (g_updating && g_done >= 0) {
+            g_cancel = true;
+            g_closing = true;
+            if (!g_update_committing) say(T(L"正在取消…"));
+            return 0;
+        }
         if (g_done >= 0) {
             g_leaving = true;
             const int a = MessageBoxW(w, T(L"還在進行中，要取消並離開嗎？"), L"SF3-PC-Origin", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
             g_leaving = false;
             if (a != IDYES) return 0;
         }
+        if (g_update_committing) return 0; // it may have entered the swap while the confirmation was open
         g_cancel = true;
         if (g_done >= 0) { g_closing = true; return 0; }
         DestroyWindow(w);
@@ -693,9 +849,23 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     return DefWindowProcW(w, m, a, b);
 }
 
+int sf3_update_startup_failure(int argc, char** argv) {
+    const std::wstring detail = update_startup_message();
+    std::wstring text = L"無法安全開啟此安裝。請關閉其他更新或遊戲程序，或依安裝說明恢復。\n"
+                        L"このインストールを安全に開けません。他の更新やゲームを終了するか、ガイドに従い復旧してください。";
+    if (!detail.empty()) text += L"\n\n" + detail;
+    std::fprintf(stderr, "%s\n", narrow(text).c_str());
+    bool diagnostic = false;
+    for (int i = 1; i < argc; ++i)
+        if (!std::strcmp(argv[i], "--headless") || !std::strcmp(argv[i], "--coverage") ||
+            !std::strcmp(argv[i], "--update-handoff")) diagnostic = true;
+    if (!diagnostic) MessageBoxW(nullptr, text.c_str(), L"SF3-PC-Origin", MB_OK | MB_ICONERROR);
+    return 2;
+}
 int sf3_launcher() {
+    const bool handoff = update_handoff_pending();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    config_load();
+    if (!handoff) config_load();
     g_done = -1;
     INITCOMMONCONTROLSEX ic{sizeof ic, ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&ic);
@@ -708,6 +878,7 @@ int sf3_launcher() {
     AdjustWindowRectExForDpi(&r, st, FALSE, 0, g_dpi);
     const int ww = r.right - r.left, wh = r.bottom - r.top;
     g_wnd = CreateWindowW(L"SF3-PC-OriginLauncher", L"SF3-PC-Origin", st, (GetSystemMetrics(SM_CXSCREEN) - ww) / 2, (GetSystemMetrics(SM_CYSCREEN) - wh) / 2, ww, wh, nullptr, nullptr, c.hInstance, nullptr);
+    if (!g_wnd) return 2;
     auto button = [&](int id, int x, int y, int w, int h = 34) {
         return CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, px(x), px(y), px(w), px(h), g_wnd, (HMENU)(INT_PTR)id, c.hInstance, nullptr);
     };
@@ -719,12 +890,29 @@ int sf3_launcher() {
     g_bar = CreateWindowW(PROGRESS_CLASSW, nullptr, WS_CHILD, px(20), px(kFoot + 6), px(kW - 160), px(22), g_wnd, nullptr, c.hInstance, nullptr);
     g_stop = button(STOP, kW - 126, kFoot, 108);
     g_saves = button(SAVES, kW - 176, kFoot, 160);
+    g_update = button(UPDATE, kW - 334, kFoot, 150);
     g_all = button(ALL, 20, kFoot, 160);
     g_other = button(LANGUAGE, kW - 176, 13, 84, 28);
+    // The handoff process has created a real, hidden Launcher and its
+    // controls, but the old updater still holds the installation exclusively.
+    // It must not read or recover imports, write settings, or enable use yet.
+    if (!g_bar || !g_stop || !g_saves || !g_update || !g_all || !g_other ||
+        std::any_of(std::begin(g_go), std::end(g_go), [](HWND h) { return !h; }) ||
+        std::any_of(std::begin(g_make), std::end(g_make), [](HWND h) { return !h; })) {
+        DestroyWindow(g_wnd); return 2;
+    }
+    if (handoff) {
+        if (!update_ready()) { DestroyWindow(g_wnd); return 2; }
+        config_load();
+    }
+    say(update_startup_message());
     speak();
     ShowWindow(g_wnd, SW_SHOW);
-    if (const char* s = std::getenv("SF3_LAUNCHER_CUE")) begin(0, s, 0);        // for tests
-    if (const char* s = std::getenv("SF3_LAUNCHER_ALL")) begin_all(split(s), false);
+    if (!handoff) {
+        if (const char* s = std::getenv("SF3_LAUNCHER_CUE")) begin(0, s, 0);        // for tests
+        if (const char* s = std::getenv("SF3_LAUNCHER_ALL")) begin_all(split(s), false);
+        if (g_conf.update_check && g_done < 0) begin_update_check(true);
+    }
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) if (!(saves_window() && IsDialogMessageW(saves_window(), &m)) && !IsDialogMessageW(g_wnd, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
     return 0;

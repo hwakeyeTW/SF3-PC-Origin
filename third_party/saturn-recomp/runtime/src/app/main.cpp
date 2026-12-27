@@ -217,7 +217,19 @@ static int parse_args(SaturnConfig& cfg, bool& launcher, int argc, char** argv) 
     return 0;
 }
 
+#ifdef SF3_NATIVE
+bool update_startup_allowed();
+bool update_handoff_pending();
+int sf3_update_startup_failure(int argc, char** argv);
+#endif
 int main(int argc, char** argv) {
+#ifdef SF3_NATIVE
+    // The native startup guard ran before loading game/media globals. A
+    // verified updater child must initialize its Launcher, not parse ordinary
+    // game arguments or touch live player data before the parent commits.
+    if (!update_startup_allowed()) return sf3_update_startup_failure(argc, argv);
+    if (update_handoff_pending()) return sf3_launcher();
+#endif
     SaturnConfig cfg;
     bool launcher = false;
     if (int bad = parse_args(cfg, launcher, argc, argv)) return bad;

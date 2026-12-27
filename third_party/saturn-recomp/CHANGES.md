@@ -51,3 +51,4 @@
 - `runtime/src/machine/cdrom.cpp`、新增 `runtime/src/machine/local_media.inc`：由本機資料檔、WAV 音軌及媒體表提供原有 CD 讀取介面，不必重新開啟來源映像。驗證媒體表與 `.sf3` 配對，並核對重編暫存結果與既有磁區映射及匯入資料。保留 CUE 診斷路徑及其映像快取；明示診斷借片只覆寫指定的內容，保留其他目錄改寫及狀態檔所需的虛擬磁區範圍。
 - `runtime/src/machine/cdblock.cpp`、`runtime/src/sound/sound.cpp`：新增 CDDA 重複播放時的 FAD 追蹤，與送入 SCSP 的非靜音立體聲取樣計數；這與 [主機端 XAudio2 已提交取樣的計數](../../runtime/host/audio.cpp) 不同，皆不等於實際喇叭播放證明。
 - `runtime/src/app/main.cpp`、`runtime/src/machine/machine.cpp` 使用[共用 coverage 可用性檢查](../../runtime/include/saturn/coverage.h)。沒有函式覆蓋率計數器的原生 `.sf3` 建置，收到 `--coverage` 時明確回傳 2，[原生程式啟動流程](../../runtime/native/native.cpp) 會在此要求下略過遊戲載入；具有實際計數器的其他建置則在啟動及報告寫入時檢查計數資料是否可用。
+- `runtime/src/app/main.cpp`：原生版在分析遊戲啟動參數前檢查同一安裝目錄的啟動／更新交接狀態；無法安全進入時回傳 2，不讀取遊戲資料。更新器受控啟動的新程式先進入 Launcher 交接流程，待更新交易確認後才恢復一般操作。啟動／更新的程序協調在 [本 Fork 的 native 更新器](../../runtime/native/update.cpp) 實作。

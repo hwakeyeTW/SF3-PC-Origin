@@ -7,13 +7,15 @@
 
 ## 遊玩
 
-本 Fork 整合 [Origin v1.12.0](https://github.com/Chienlin1014/SF3-PC-Origin/commit/88195a2c425196c0db83cdb9f98777ce469c8f6e)，尚未正式發行，線上更新已停用。GitHub 的原始碼 ZIP 不是可直接遊玩的套件。
+本 Fork 整合 [Origin v1.12.0](https://github.com/Chienlin1014/SF3-PC-Origin/commit/88195a2c425196c0db83cdb9f98777ce469c8f6e)，本地版號為 v1.0.0。請從[本 Fork 的 Releases](https://github.com/hwakeyeTW/SF3-PC-Origin/releases)取得玩家套件 `SF3-PC-Origin_fork-v1.0.0.zip`；GitHub 的原始碼 ZIP 及上游的玩家套件都不是此版本。
 
 1. **準備。** 把已建置的完整玩家套件解壓到可寫入的資料夾，開啟 `SF3-PC-Origin.exe`。不需另裝 Python 或開發工具。
 2. **匯入。** 在想玩的作品旁按「從光碟轉換…」，選擇自己合法持有、未修改的日版映像 `.cue`（保留它引用的所有 `.bin`）。也可選擇光碟機中的原盤，但含音軌的實體光碟讀取尚未實機驗證。四部可各自安裝。
 3. **遊玩。** 匯入完成後按「開始遊戲」。往後直接讀取啟動器旁 `games/` 中的資料，不用放入光碟或掛載映像。請保留合法原件作備份；匯入資料與保留的映像會分別占用空間，從光碟機安裝或重新匯入時也要預留暫存空間。
 
 設定在啟動器旁的 `settings.ini`，四部共用 `saves/`，截圖在 `screenshots/`。
+
+**線上更新：** v1.0.0 起在啟動器按「檢查更新…」，選「立即檢查更新」。畫面會顯示本 Fork 的正式新版資訊，確認後才下載及套用。「開啟程式時自動檢查新版」預設關閉。更新前請先在遊戲內存檔並備份整個安裝資料夾；舊版沒有本 Fork 的更新器時，請依[安裝說明](docs/player/安裝說明.txt)手動下載及更新，不使用上游更新器。更新只替換程式套件檔案，不會替你重新匯入遊戲。
 
 **從舊版升級：** 先在遊戲內存檔、結束程式並備份整個安裝資料夾，別只依賴舊即時存檔。已用本 Fork 匯入的第二部、第三部與特典，請在「重新轉換…」選「從本機資料重新編譯…」以套用遊戲修正，不需原盤；第一部可略過。舊分層目錄先移轉。若原本只用上游版搭配映像遊玩，請從原盤或完整映像匯入一次。
 
@@ -45,8 +47,6 @@
 日文介面的句子在 `runtime/host/ui_ja.inc`（中文原句對日文，程式用 `T(L"中文")` 查表，查不到就顯示中文），`tests/ui.py` 檢查有沒有漏掉的句子或不一致的格式；道具、魔法、職業的日文名稱在執行時從玩家的光碟讀出，不放在版本庫裡。
 中文可以選字型：電腦裡的任何字型（預設微軟正黑體，由 GPU 以輸出解析度畫）或原版風格的點陣字，另有「字型加粗」。
 
-本 Fork 的更新器僅供離線測試，版本號獨立於上游。
-發布時版本寫在 `runtime/include/version.h`，`tools/package.py --zip` 產生的檔名不可更改。
 人名在存檔裡一律是原版的日文編碼，兩種語言的存檔完全相同、可以互通；自己取的名字目前只能用取名畫面上的假名、英文與數字。
 「貼圖（3D 模型）」可選原版（預設）、平滑（點與點之間漸層）、智慧放大（順著圖樣的輪廓重畫，線條乾淨、顏色分明），只影響立體的模型、場景與特效，文字、選單、頭像與地圖上的人物不變（`runtime/gpu/vdp1.hlsl`，測試 `tests/textures.py`；無視窗時用 `--texture 0-2`）。
 「水面修正」預設開啟：原版的船底永遠畫在海面前，看起來像浮在空中；開啟後水面下的部分會沉入海水（`runtime/gpu/water.cpp`，以貼圖內容辨認）。
@@ -108,7 +108,7 @@
 | 匯入格式、讀取與拒絕不正確資料 | 依 [test_media.py](tests/test_media.py) 檔頭在 Windows x64 開發者命令提示字元編出 `build/test_media.exe`，再跑 `python -X utf8 tests/test_media.py build/test_media.exe` |
 | CD 音訊測試工具本身的判讀 | `python -X utf8 tests/media_audio.py --self-test`；這不會啟動遊戲或測到實際播放 |
 | 原生 EXE 拒絕不支援的 `--coverage` | `python -B tests/test_coverage.py build/native/native.exe`；被測 EXE 應回傳 2，不建立或覆寫報告；測試通過時腳本回傳 0 |
-| 更新器選版、套用與保留玩家檔案 | 依 [update.py](tests/update.py) 檔頭編出 `build/update_tool.exe`，再跑 `python -X utf8 tests/update.py build/update_tool.exe`；只用本地測試資料，不連 GitHub、不發布版本 |
+| 更新器選版、套用與保留玩家檔案 | 依 [update.py](tests/update.py) 檔頭編出 `build/update-tests-d/update_tool.exe`，再跑 `python -X utf8 tests/update.py build/update-tests-d/update_tool.exe`。以共用更新核心和合成資料測試，不連 GitHub、不發布版本；也可依檔頭附加的套件參數，核對實際完整 ZIP 能否由已安裝的更新器解開，這不等於真實線上升級。 |
 | 日文 UI 翻譯與格式 | `python -X utf8 tests/ui.py` |
 | CPU 轉換結果 | `tests/run_cpu.bat`：產生隨機程式，對照轉換碼、內建與另一套直譯器。 |
 

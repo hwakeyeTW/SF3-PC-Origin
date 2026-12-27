@@ -4,6 +4,7 @@
 #include "sf3.h"
 #include <windows.h>
 #include "imported.h"
+#include "update.h"
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -133,6 +134,7 @@ bool load(const std::string& path) {
 static imported::DirectoryHold g_media_hold;
 // Which game: --game FILE on the command line (the launcher starts this program again with it), before anything else runs.
 static const bool g_loaded = [] {
+    if (!update_startup() || update_handoff_pending()) return false;
     // The native program has no coverage counters. Do not validate/open any
     // game or media for this unsupported diagnostic; parse_args reports it.
     // The argument grammar uses a single value for every option except these

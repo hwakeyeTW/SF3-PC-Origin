@@ -1,39 +1,137 @@
-// Offline test adapter. Never execute the simulated new EXE.
-#define SF3_UPDATE_TEST
-#include "../runtime/native/update.cpp"
-#include <process.h>
+// Offline test adapter. Never contact a server or execute the simulated new EXE.
+#include "../runtime/native/update.h"
+#include "../runtime/native/update_source.h"
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <vector>
+namespace fs = std::filesystem;
+
 volatile int g_ui;
-std::string exe_dir() { return narrow(fs::current_path().wstring()) + "/"; }
+std::string exe_dir() {
+    const std::wstring w=fs::current_path().wstring();
+    int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,w.data(),(int)w.size(),nullptr,0,nullptr,nullptr);
+    std::string s(n,'\0');
+    if(n) WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,w.data(),(int)w.size(),s.data(),n,nullptr,nullptr);
+    return s + "/";
+}
+namespace {
+const std::string latest = "https://api.github.com/repos/hwakeyeTW/SF3-PC-Origin/releases/latest";
+const std::string asset = "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/fork-v1.0.1/SF3-PC-Origin_fork-v1.0.1.zip";
+
+// Fixture-owned paths only; Windows paths cannot contain literal double quotes.
+bool unpack(const wchar_t* python, const wchar_t* script, const fs::path& zip, const fs::path& to) {
+    std::wstring command = std::wstring(L"\"") + python + L"\" -B \"" + script +
+        L"\" \"" + zip.wstring() + L"\" \"" + to.wstring() + L"\"";
+    STARTUPINFOW si{sizeof(si)}; PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(python, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return false;
+    CloseHandle(pi.hThread);
+    const DWORD wait = WaitForSingleObject(pi.hProcess, 60000);
+    if (wait == WAIT_TIMEOUT) { TerminateProcess(pi.hProcess, 1); WaitForSingleObject(pi.hProcess, INFINITE); }
+    DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess);
+    return wait == WAIT_OBJECT_0 && code == 0;
+}
+
+bool policy() {
+    int errors = 0;
+    auto check = [&](bool got, bool want, const std::string& label) {
+        if(got != want) { ++errors; std::cerr << label << "\n"; }
+    };
+    check(update_request_allowed(latest), true, "metadata");
+    check(update_request_allowed(asset), true, "asset");
+    for (const auto& url : std::vector<std::string>{
+        latest + "?x=1", asset + "?x=1", "http" + asset.substr(5),
+        "https://github.com/Chienlin1014/SF3-PC-Origin/releases/download/fork-v1.0.1/SF3-PC-Origin_fork-v1.0.1.zip",
+        "https://release-assets.githubusercontent.com/path?sig=abc",
+        "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/fork-v01.0.1/SF3-PC-Origin_fork-v01.0.1.zip",
+        "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/fork-v1.0.1/SF3-PC-Origin_fork-v1.0.2.zip"})
+        check(update_request_allowed(url), false, url);
+    const std::string cdn="https://release-assets.githubusercontent.com/path?sig=a%2Bb&expires=123";
+    check(update_redirect_allowed(asset,cdn),true,"approved CDN");
+    check(update_redirect_allowed(asset,"https://objects.githubusercontent.com/path?sig=x"),true,"approved legacy CDN");
+    check(update_redirect_allowed(latest,cdn),false,"metadata redirect");
+    check(update_redirect_allowed(cdn,cdn),false,"not original asset");
+    for (const auto& url : std::vector<std::string>{
+        "http://release-assets.githubusercontent.com/path?sig=x",
+        "https://release-assets.githubusercontent.com.evil.test/path?sig=x",
+        "https://release-assets.githubusercontent.com@evil.test/path?sig=x",
+        "https://release-assets.githubusercontent.com:443/path",
+        "https://release-assets.githubusercontent.com/path#frag",
+        "https://release-assets.githubusercontent.com/path?bad=%xz",
+        "https://release-assets.githubusercontent.com\x5c@evil.test/path",
+        "https://github.com/hwakeyeTW/SF3-PC-Origin/"})
+        check(update_redirect_allowed(asset,url),false,url);
+    return errors == 0;
+}
+}
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 4 || !fs::exists(".update-fixture")) return 1;
+    if (argc != 4 || !fs::is_regular_file(".update-fixture")) return 1;
     const std::wstring mode = argv[3];
-    if (mode == L"recover")
-        return update_begin([&] { return !_wspawnl(_P_WAIT, argv[1], argv[1], L"-B", argv[2], L"--journal", L"update/swapping", nullptr); }) ? 0 : 2;
+    if (mode == L"policy") return policy() ? 0 : 8;
+    if (mode == L"recover") return update_begin() ? 0 : 2;
+    if (mode == L"look-ja") g_ui = 1;
     UpdateWork work;
-    int downloads = 0;
+    int downloads=0;
+    bool unpacked=false, committing=false, bad_progress=false;
     work.get = [&](const std::string& url, const Take& take) {
-        bool info = url == "https://api.github.com/repos/hwakeyeTW/SF3-PC-Origin/releases/latest";
-        if (!info && url != "https://github.com/hwakeyeTW/SF3-PC-Origin/releases/download/fork-v0.2.0/SF3-PC-Origin_fork-v0.2.0.zip") return false;
+        const bool info = url == latest;
+        if (!info && url != asset) return FetchResult::Failed;
+        if (info) {
+            if (mode == L"no-release") return FetchResult::NotFound;
+            if (mode == L"check-cancel") return FetchResult::Cancelled;
+            if (mode == L"check-fail") return FetchResult::Failed;
+        } else {
+            std::ofstream("download-called").put('1');
+            ++downloads;
+        }
         std::ifstream f(info ? "release.json" : "payload.zip", std::ios::binary);
-        char block[128];
-        while (f.read(block, sizeof block).gcount()) {
-            if (!take(block, f.gcount())) return false;
-            if (!info) ++downloads;
+        char bytes[128];
+        while (f.read(bytes, sizeof bytes).gcount()) {
+            if (!take(bytes, (size_t)f.gcount()))
+                return work.cancelled() ? FetchResult::Cancelled : FetchResult::Failed;
         }
-        return f.eof();
+        if (info && mode == L"no-release-with-body") return FetchResult::NotFound;
+        return f.eof() ? FetchResult::Ok : FetchResult::Failed;
     };
-    work.cancelled = [&] {
-        if (fs::exists("update/old")) {
-            if (mode == L"interrupt") std::exit(9);
-            if (mode == L"rollback") return true;
-        }
-        return mode == L"cancel" && downloads;
+    work.cancelled = [&] { return (mode == L"cancel" && downloads) ||
+        (mode == L"cancel-unpacked" && unpacked) || (mode == L"cancel-boundary" && committing) || (mode == L"cancel-commit" && committing && fs::exists("update/swapping")); };
+    work.unpack = [&](const fs::path& zip, const fs::path& to) {
+        bool ok=unpack(argv[1],argv[2],zip,to);
+        unpacked=ok; return ok;
     };
-    work.unpack = [&] { return !_wspawnl(_P_WAIT, argv[1], argv[1], L"-B", argv[2], L"update/release.zip", L"update/new", nullptr); };
-    work.started = [&] { return mode != L"broken"; };
+    work.progress = [&](int v) { if(v<0 || v>100) bad_progress=true; };
+    work.committing = [&](bool value) { committing=value; };
+    work.started = [&] {
+        if (mode == L"interrupt") std::exit(9);
+        if (mode == L"cancel-commit" && !work.cancelled()) return false;
+        return mode != L"broken";
+    };
+    work.abort_started = [] {};
     Release release;
-    auto status = update_look(work, release);
-    if (status != UPDATE_NEW) return status == UPDATE_NEWEST ? 3 : 4;
-    return update_do(work, release) ? 0 : 2;
+    const auto status = update_look(work, release);
+    if (status != UPDATE_NEW) {
+        switch (status) {
+        case UPDATE_NEWEST: return 3;
+        case UPDATE_FAILED: return 4;
+        case UPDATE_NO_RELEASE: return 5;
+        case UPDATE_CANCELLED: return 6;
+        case UPDATE_OLDER: return 7;
+        default: return 8;
+        }
+    }
+    if (mode == L"look" || mode == L"look-ja") {
+        std::cout << release.version << ' ' << release.reconvert << ' ' << release.quicksaves << "\n";
+        return 0;
+    }
+    std::wstring error;
+    HANDLE held=INVALID_HANDLE_VALUE;
+    if(mode==L"swap-locked") {
+        held=CreateFileW(L"games/sc1jp.json",GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(held==INVALID_HANDLE_VALUE) return 8;
+    }
+    const bool ok=update_do(work,release,error);
+    if(held!=INVALID_HANDLE_VALUE) CloseHandle(held);
+    if(bad_progress) return 8;
+    return ok ? 0 : 2;
 }
