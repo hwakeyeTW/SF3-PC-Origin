@@ -72,7 +72,6 @@ static ComPtr<IDWriteFactory> g_write;
 static HANDLE g_latency;
 static int g_tex_w, g_tex_h, g_win_w, g_win_h;
 static UINT g_native_rows;                     // emulated visible rows, not render detail
-static uint64_t g_screen_generation;           // advance only on a new composed picture
 static float g_across = 1;                       // how wide the picture is, of a 4:3 one
 static std::string g_gpu_name;
 
@@ -129,7 +128,6 @@ static bool upload(const Frame& f) {
     }
     g_ctx->UpdateSubresource(g_tex.Get(), 0, nullptr, f.px.data(), (UINT)f.w * 4, 0);
     g_native_rows = (UINT)f.h;
-    ++g_screen_generation;
     return true;
 }
 
@@ -181,7 +179,6 @@ static bool render(VideoState& s, bool again = false) {     // again: the same p
     g_across = (float)(s.width + 2 * side) / s.width;
     g_native_rows = (UINT)s.height;
     g_rendered_scale = scale; g_rendered_wide = g_conf.wide;
-    ++g_screen_generation;
     return true;
 }
 
@@ -212,17 +209,15 @@ static std::wstring texture2d_name(int n) {
     default: return T(L"原版");
     }
 }
-static int screen_choice() { return g_conf.screen_filter ? g_conf.screen_filter + 1 : g_conf.filter; }
+static int screen_choice() { return g_conf.screen_filter == 1 ? 2 : g_conf.filter; }
 static void screen_choose(int n) {
-    if (n <= 1) { g_conf.filter = n; g_conf.screen_filter = 0; }
-    else if (n <= 4) g_conf.screen_filter = n - 1;  // keep the old scaler for fallback
+    if (n == 0 || n == 1) { g_conf.filter = n; g_conf.screen_filter = 0; }
+    else if (n == 2) g_conf.screen_filter = 1;      // keep the old scaler under CRT
 }
 static std::wstring screen_name(int n) {
     switch (n) {
     case 1: return T(L"關閉（柔化）");
     case 2: return T(L"CRT 掃描線");
-    case 3: return L"FSR1 EASU";
-    case 4: return T(L"FSR1＋弱 RCAS");
     default: return T(L"關閉（清晰點陣）");
     }
 }
@@ -238,14 +233,12 @@ static bool screen_waiting_for_picture() {
 }
 static std::wstring screen_status() {
     std::wstring s = T(L"全畫面狀態：");
-    if (!g_conf.screen_filter) return s + T(L"關閉新增後處理");
+    if (g_conf.screen_filter != 1) return s + T(L"關閉新增後處理");
     if (screen_waiting_for_picture()) return s + T(L"等待新畫面（離開暫停選單）");
     const auto& a = g_screen_last;
     if (a.effective == a.requested) return s + T(L"實際啟用");
     if (a.reason == ScreenFilterResult::UnsupportedSize) {
-        if (a.requested >= 2 && (a.target_w <= a.source_w || a.target_h <= a.source_h)) s += T(L"未啟用：沒有可放大空間");
-        else if (a.requested >= 2 && (a.target_w > 2ull * a.source_w || a.target_h > 2ull * a.source_h)) s += T(L"未啟用：倍率超過 2 倍");
-        else s += T(L"未啟用：尺寸不適用");
+        s += T(L"未啟用：尺寸不適用");
     } else s += T(L"未啟用：暫不可用");
     s += L" / "; s += a.legacy_smooth ? T(L"柔化") : T(L"清晰點陣");
     return s;
@@ -377,7 +370,7 @@ static void main_change(int row, int d) {
     case M_DETAIL: g_conf.detail = (g_conf.detail + 9 + d) % 9; break;
     case M_TEXTURE2D: g_conf.texture2d = (g_conf.texture2d + material_filter::Count + d) % material_filter::Count; break;
     case M_TEXTURE: g_conf.texture = (g_conf.texture + 3 + d) % 3; break;
-    case M_FILTER: screen_choose((screen_choice() + 5 + d) % 5); break;
+    case M_FILTER: screen_choose((screen_choice() + 3 + d) % 3); break;
     case M_WIDE: wide_toggle(); break;
     case M_LANG: lang_set(!g_conf.lang); break;
     case M_FONT: font_step(d); break;
@@ -671,7 +664,7 @@ static void bar_fill(HMENU m, int which) {
             filter_group(T(L"3D 材質濾鏡"), texture_name, g_conf.texture, ids);
         }
         {
-            const int ids[] = {ID_SHARP, ID_SMOOTH, ID_SCREEN_EFFECT + 2, ID_SCREEN_EFFECT + 3, ID_SCREEN_EFFECT + 4};
+            const int ids[] = {ID_SHARP, ID_SMOOTH, ID_SCREEN_EFFECT + 2};
             filter_group(T(L"全畫面濾鏡"), screen_name, screen_choice(), ids);
             add(ID_NONE, screen_status());
             if (auto size = screen_status_size(); !size.empty()) add(ID_NONE, size);
@@ -776,7 +769,7 @@ static void bar_command(int id) {
     if (id >= ID_DETAIL && id <= ID_DETAIL + 8) g_conf.detail = id - ID_DETAIL;
     else if (id >= ID_TEXTURE && id <= ID_TEXTURE + 2) g_conf.texture = id - ID_TEXTURE;
     else if (id >= ID_TEXTURE2D && id < ID_TEXTURE2D + material_filter::Count) g_conf.texture2d = id - ID_TEXTURE2D;
-    else if (id >= ID_SCREEN_EFFECT + 2 && id <= ID_SCREEN_EFFECT + 4) screen_choose(id - ID_SCREEN_EFFECT);
+    else if (id == ID_SCREEN_EFFECT + 2) screen_choose(2);
     else     if (id >= ID_SPEED && id <= ID_SPEED + 300) {
         int v = id - ID_SPEED;
         g_conf.speed_on = v > 100;
@@ -895,22 +888,16 @@ static bool draw() {
         // Process only the composed video; Direct2D host UI remains below this
         // block, and F12 reads the actual presented viewport afterwards.
         const auto now = g_screen.draw(rt.Get(), g_srv.Get(), (UINT)g_tex_w, (UINT)g_tex_h, g_native_rows,
-                                       (UINT)w, (UINT)h, g_across, g_conf.screen_filter, g_conf.filter != 0, g_screen_generation);
+                                       (UINT)w, (UINT)h, g_across, g_conf.screen_filter, g_conf.filter != 0);
         static ScreenFilterResult prev;
         const bool changed = now.requested != prev.requested || now.effective != prev.effective || now.reason != prev.reason;
         if ((now.requested || prev.requested) && (changed || now.source_w != prev.source_w || now.source_h != prev.source_h ||
             now.target_w != prev.target_w || now.target_h != prev.target_h || now.legacy_smooth != prev.legacy_smooth)) {
-            std::fprintf(stderr, "screen-filter: selected=%d effective=%d fallback=%s reason=%d source=%ux%u target=%ux%u viewport=%.1f,%.1f %.1fx%.1f EASU=%u RCAS=%u reused=%d\n",
+            std::fprintf(stderr, "screen-filter: selected=%d effective=%d fallback=%s reason=%d source=%ux%u target=%ux%u viewport=%.1f,%.1f %.1fx%.1f\n",
                 now.requested, now.effective, now.legacy_smooth ? "smooth" : "sharp", (int)now.reason, now.source_w, now.source_h,
-                now.target_w, now.target_h, now.viewport.TopLeftX, now.viewport.TopLeftY, now.viewport.Width, now.viewport.Height,
-                now.easu_passes, now.rcas_passes, (int)now.reused);
+                now.target_w, now.target_h, now.viewport.TopLeftX, now.viewport.TopLeftY, now.viewport.Width, now.viewport.Height);
         }
-        if (changed && now.requested >= 2) {
-            if (now.effective == 2) osd(T(L"全畫面濾鏡：EASU 已啟用"));
-            else if (now.effective == 3) osd(T(L"全畫面濾鏡：EASU＋弱 RCAS 已啟用"));
-            else if (now.reason == ScreenFilterResult::UnsupportedSize) osd(T(L"全畫面濾鏡：目前解析度不適用，沿用原顯示方式"));
-            else osd(T(L"全畫面濾鏡：無法啟用，沿用原顯示方式"));
-        } else if (changed && now.requested == 1 && now.reason == ScreenFilterResult::Unavailable)
+        if (changed && now.requested == 1 && now.reason == ScreenFilterResult::Unavailable)
             osd(T(L"全畫面濾鏡：無法啟用，沿用原顯示方式"));
         prev = now;
         g_screen_last = now; g_screen_seen = now.source_w && now.source_h && now.target_w && now.target_h;

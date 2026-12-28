@@ -46,7 +46,7 @@ struct Config {
     int texture = 0;                // of 3D models: 0 dot by dot as the original, 1 smooth, 2 redrawn finer
     int texture2d = material_filter::Original; // stable 2D selector IDs, 0..6
     int filter = 1;                 // legacy final scaler / fallback: 0 sharp dots, 1 smooth
-    int screen_filter = 0;          // 0 legacy scaler, 1 CRT, 2 EASU, 3 EASU + weak RCAS
+    int screen_filter = 0;          // 0 legacy scaler, 1 CRT
     int update_check = 0;           // look for a newer version when the first window opens
     std::string update_skip;        // the version the player does not want to hear about
     int deadzone = 30;              // percent of a stick's way

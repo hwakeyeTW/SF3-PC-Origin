@@ -130,7 +130,6 @@ static const Num kNums[] = {{"speed", &Config::speed, 100, 300}, {"enemy_speed",
 
 static const char* const kTexture2d[] = {"nearest", "scale2x", "mmpx", "easu", "easu_rcas_weak", "easu_rcas_medium", "easu_rcas_strong"};
 static_assert(std::size(kTexture2d)==material_filter::Count);
-static const char* const kScreenModes[] = {"crt", "fsr_easu", "fsr_easu_rcas_weak"};
 void config_load() {
     g_conf.texture2d = 0;
     g_conf.screen_filter = 0;
@@ -173,10 +172,11 @@ void config_load() {
         }
     }
     // Interpret the final-screen selector after all legacy keys: setting order
-    // cannot change the fallback. A missing or unknown token keeps the legacy scaler.
+    // cannot change the fallback. A missing, removed FSR or unknown token keeps
+    // the legacy scaler; only the final screen token is considered.
     if (screen == "sharp") g_conf.filter = 0;
     else if (screen == "smooth") g_conf.filter = 1;
-    else for (int i = 0; i < 3; ++i) if (screen == kScreenModes[i]) g_conf.screen_filter = i + 1;
+    else if (screen == "crt") g_conf.screen_filter = 1;
     g_ui = g_conf.ui;
     // settings of an earlier version: an action it did not have leaves its keys to those the player gave them to
     for (int a = 0; a < ACT_COUNT; ++a) if (!said[a]) for (int& k : g_conf.key[a])
@@ -198,7 +198,7 @@ void config_save() {
     const int post = g_conf.screen_filter;
     std::fprintf(f, "texture2d=%s\nscreen_filter=%s\n",
                  kTexture2d[material_filter::active(two) ? two : material_filter::Original],
-                 post >= 1 && post <= 3 ? kScreenModes[post - 1] : g_conf.filter ? "smooth" : "sharp");
+                 post == 1 ? "crt" : g_conf.filter ? "smooth" : "sharp");
     std::fprintf(f, "; keys are Windows virtual-key codes, pads are numbered as in config.h\n");
     for (int a = 0; a < ACT_COUNT; ++a) {
         std::fprintf(f, "key.%s=%d,%d\n", kActionId[a], g_conf.key[a][0], g_conf.key[a][1]);

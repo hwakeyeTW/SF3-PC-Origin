@@ -13,8 +13,10 @@
 #include <vector>
 #include <algorithm>
 #include "screen_filter.h"
+#include "fsr1_filter.h"
 #include "display_vs.h"
 #include "display_ps.h"
+#include "display_crt.h"
 
 using Microsoft::WRL::ComPtr;
 static void check(bool ok,const char* text) { if (!ok) throw std::runtime_error(text); }
@@ -51,7 +53,7 @@ class Harness {
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11DeviceContext1> ctx1;
     ComPtr<ID3D11VertexShader> vs;
-    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11PixelShader> ps,crt_ref;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11Buffer> cb;
     ScreenFilter screen;
@@ -80,6 +82,7 @@ public:
         std::printf("API=D3D11 driver=%s feature_level=0x%x adapter=%s\n",warp?"WARP (software)":"HARDWARE",unsigned(got),n);
         check(screen.open(dev.Get(),ctx.Get()),"production screen open failed");check(reference.open(dev.Get(),ctx.Get()),"shared FSR unavailable");
         HR(dev->CreateVertexShader(g_display_vs,sizeof g_display_vs,nullptr,&vs));HR(dev->CreatePixelShader(g_display_ps,sizeof g_display_ps,nullptr,&ps));
+        HR(dev->CreatePixelShader(g_display_crt,sizeof g_display_crt,nullptr,&crt_ref));
         D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
         HR(dev->CreateSamplerState(&sd,&sampler));D3D11_BUFFER_DESC b{32,D3D11_USAGE_DEFAULT,D3D11_BIND_CONSTANT_BUFFER,0,0,0};HR(dev->CreateBuffer(&b,nullptr,&cb));
     }
@@ -90,20 +93,20 @@ public:
     }
     // Separate exact pre-change graphics route; no dependence on screen
     // module's legacy viewport or routing decisions.
-    Pixels legacy(const Image& in,Size c,float across,bool smooth) {
+    Pixels legacy(const Image& in,Size c,float across,bool smooth,unsigned crt_rows=0) {
         Image out=image(c,D3D11_BIND_RENDER_TARGET,DXGI_FORMAT_R8G8B8A8_UNORM);const float black[]={0,0,0,1};ctx->ClearRenderTargetView(out.rt.Get(),black);
         float dw=float(c.w),dh=float(c.h),shape=across>1?16.f/9:4.f/3;
         if(dw>dh*shape)dw=dh*shape;else dh=dw/shape;dw=dh*4/3*across;
         D3D11_VIEWPORT vp{float(int((c.w-dw)/2)),float(int((c.h-dh)/2)),dw,dh,0,1};
-        struct CB {float sw,sh,dw,dh;int smooth,pad[3];} data{float(in.s.w),float(in.s.h),dw,dh,smooth?1:0,{}};
+        struct CB {float sw,sh,dw,dh;int smooth,pad[3];} data{float(in.s.w),float(in.s.h),dw,dh,smooth?1:0,{int(crt_rows),0,0}};
         ctx->UpdateSubresource(cb.Get(),0,nullptr,&data,0,0);ctx->OMSetRenderTargets(1,out.rt.GetAddressOf(),nullptr);ctx->RSSetViewports(1,&vp);
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(ps.Get(),nullptr,0);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(crt_rows?crt_ref.Get():ps.Get(),nullptr,0);
         auto* srv=in.srv.Get();ctx->PSSetShaderResources(0,1,&srv);ctx->PSSetSamplers(0,1,sampler.GetAddressOf());ctx->PSSetConstantBuffers(0,1,cb.GetAddressOf());ctx->Draw(3,0);
         ID3D11RenderTargetView* nr=nullptr;ID3D11ShaderResourceView* ns=nullptr;ctx->OMSetRenderTargets(1,&nr,nullptr);ctx->PSSetShaderResources(0,1,&ns);return read(out.tex.Get());
     }
-    Draw run(const Image& in,Size c,float across,unsigned nativeRows,int mode,bool smooth,uint64_t gen,bool mark=false) {
+    Draw run(const Image& in,Size c,float across,unsigned nativeRows,int mode,bool smooth,bool mark=false) {
         Image out=image(c,D3D11_BIND_RENDER_TARGET,DXGI_FORMAT_R8G8B8A8_UNORM);const float black[]={0,0,0,1};ctx->ClearRenderTargetView(out.rt.Get(),black);
-        auto s=screen.draw(out.rt.Get(),in.srv.Get(),in.s.w,in.s.h,nativeRows,c.w,c.h,across,mode,smooth,gen);
+        auto s=screen.draw(out.rt.Get(),in.srv.Get(),in.s.w,in.s.h,nativeRows,c.w,c.h,across,mode,smooth);
         if(mark) { const float magenta[]={1,0,1,1};const D3D11_RECT r{0,0,3,2};ctx1->ClearView(out.rt.Get(),magenta,&r,1); }
         return {s,read(out.tex.Get())};
     }
@@ -124,7 +127,7 @@ public:
         auto p=read(reference.texture());check(std::all_of(p.begin(),p.end(),[](uint32_t x){return x>>24==255;}),"shared opaque alpha failed");
         check(!reference.apply(src.srv.Get(),src.s.w+1,src.s.h,src.s.w*2,src.s.h*2,false)&&!reference.result(),"source dimensions not validated");
         Size dest{src.s.w*2,src.s.h*2};
-        auto weak=direct(src,dest,true); // unchanged whole-screen call contract
+        auto weak=direct(src,dest,true); // the shared service still defaults to weak sharpening for its material callers
         const auto explicit_rcas=[&](float stop) {
             check(reference.apply(src.srv.Get(),src.s.w,src.s.h,dest.w,dest.h,true,stop),"explicit RCAS stop rejected");
             return read(reference.texture());
@@ -141,78 +144,60 @@ public:
     }
     void cleared() { ctx->ClearState(); }
 };
+static void same_view(const ScreenFilterResult& a,const ScreenFilterResult& b) {
+    const auto& x=a.viewport;const auto& y=b.viewport;
+    check(x.TopLeftX==y.TopLeftX&&x.TopLeftY==y.TopLeftY&&x.Width==y.Width&&x.Height==y.Height&&
+          a.target_w==b.target_w&&a.target_h==b.target_h,"viewport changed");
+}
 static void test(Harness& h) {
     Size s{64,48};Pixels pattern=fixture(s),constant(size_t(s.w)*s.h,rgba(80,123,177));
-    auto src=h.upload(s,pattern),mono=h.upload(s,constant),bgra=h.upload(s,pattern,true);uint64_t gen=1;
-    const Size canvases[]={{80,48},{64,36},{112,72},{160,96},{111,67},{180,112}};
-    for(Size c:canvases) {
-        auto sharp=h.legacy(src,c,1,false),smooth=h.legacy(src,c,1,true);
-        check(h.run(src,c,1,s.h,0,false,gen++).p==sharp&&h.run(src,c,1,s.h,0,true,gen++).p==smooth,"legacy mismatch");
-        auto e=h.run(src,c,1,s.h,2,false,gen++); auto r=h.run(src,c,1,s.h,3,true,gen++);
-        auto v=integral(e.status.viewport);Size d{e.status.target_w,e.status.target_h};bool supported=Fsr1Filter::supports(s.w,s.h,d.w,d.h);
-        if(supported) {
-            check(e.status.effective==2&&r.status.effective==3&&e.status.easu_passes==1&&e.status.rcas_passes==0&&r.status.easu_passes==1&&r.status.rcas_passes==1,"dispatch counts wrong");
-            check(crop(e.p,c,v)==h.direct(src,d,false)&&crop(r.p,c,integral(r.status.viewport))==h.direct(src,d,true),"viewport resampled after FSR");
-            check(changes(e.p,sharp)&&changes(e.p,smooth)&&changes(r.p,e.p),"no filter effect");
-            check(h.run(bgra,c,1,s.h,2,false,gen++).p==e.p,"BGRX/RGBA mismatch");
-            for(int m:{2,3}) {
-                auto a=h.run(mono,c,1,s.h,m,false,gen++);check(error(crop(a.p,c,integral(a.status.viewport)),constant[0])<=1,"constant edges not clamped");
-                auto with=h.run(src,c,1,s.h,m,false,gen++,true);Pixels unmarked=m==2?e.p:r.p;
-                for(unsigned y=0;y<2;++y)for(unsigned x=0;x<3;++x)unmarked[size_t(y)*c.w+x]=rgba(255,0,255);
-                check(with.p==unmarked,"host overlay filtered");
+    auto src=h.upload(s,pattern),mono=h.upload(s,constant),bgra=h.upload(s,pattern,true);
+    auto check_case=[&](const Image& input,Size c,float across,unsigned native_rows) {
+        for(bool smooth:{false,true}) {
+            auto expected=h.legacy(input,c,across,smooth);
+            auto baseline=h.run(input,c,across,native_rows,0,smooth);
+            check(baseline.status.effective==0&&baseline.status.reason==ScreenFilterResult::None&&baseline.p==expected,"legacy mismatch");
+            for(int invalid:{-1,2,3,99}) {
+                auto r=h.run(input,c,across,native_rows,invalid,smooth);
+                same_view(r.status,baseline.status);
+                check(r.status.effective==0&&r.status.reason==ScreenFilterResult::Unavailable&&r.p==expected,"removed/invalid mode not exact legacy");
             }
-            bars(e.p,c,v);bars(r.p,c,integral(r.status.viewport));
-            // No fresh source or setting: cache holds. ClearState is what the
-            // host calls on a resize; draw() must rebind state after it.
-            const auto g=gen++;auto a=h.run(src,c,1,s.h,3,true,g);h.cleared();auto again=h.run(src,c,1,s.h,3,true,g);
-            check(again.status.reused&&!again.status.easu_passes&&!again.status.rcas_passes&&again.p==a.p,"paused redraw recomputed or changed");
-            auto fresh=h.run(src,c,1,s.h,3,true,gen++);check(!fresh.status.reused&&fresh.status.easu_passes==1&&fresh.status.rcas_passes==1&&fresh.p==a.p,"fresh source not dispatched");
-        } else {
-            check(e.status.effective==0&&r.status.effective==0&&e.status.reason==ScreenFilterResult::UnsupportedSize&&r.status.reason==ScreenFilterResult::UnsupportedSize,"incorrect fallback status");
-            check(e.p==sharp&&r.p==smooth&&!e.status.easu_passes&&!r.status.easu_passes&&!r.status.rcas_passes,"fallback not last legacy scaler");
-        }
-        std::printf("PASS source=%ux%u canvas=%ux%u target=%ux%u effective=%d/%d reason=%d/%d passes=%u+%u/%u+%u changed=%u/%u\n",s.w,s.h,c.w,c.h,d.w,d.h,e.status.effective,r.status.effective,(int)e.status.reason,(int)r.status.reason,e.status.easu_passes,e.status.rcas_passes,r.status.easu_passes,r.status.rcas_passes,changes(e.p,sharp),changes(r.p,e.p));
-    }
-    Size ws{64,36},wc{128,64};auto wide=h.upload(ws,fixture(ws));auto w=h.run(wide,wc,4.f/3,36,3,false,gen++);auto v=integral(w.status.viewport);
-    check(w.status.effective==3&&w.status.easu_passes==1&&w.status.rcas_passes==1,"wide dispatch");bars(w.p,wc,v);
-    auto wide_ref=h.direct(wide,{w.status.target_w,w.status.target_h},true);
-    for(unsigned y=0;y<unsigned(w.status.viewport.Height);++y) for(unsigned x=0;x<unsigned(w.status.viewport.Width);++x)
-        check(w.p[size_t(y+v.y)*wc.w+x+v.x]==wide_ref[size_t(y)*w.status.target_w+x],"wide interior was resampled");
-    std::printf("PASS wide viewport=%u,%u %ux%u\n",v.x,v.y,v.w,v.h);
-    // Real 320+54+54-wide-dot geometry: default framing crops the
-    // horizontal overscan, never shrinking the entire picture (including Y).
-    Size os{428,240}; auto overscan=h.upload(os,fixture(os));
-    auto white=h.upload(os,Pixels(size_t(os.w)*os.h,rgba(255,255,255)));
-    for(Size canvas: {Size{640,360},Size{641,361},Size{700,360},Size{640,400}}) {
-        auto baseline=h.run(white,canvas,428.f/320,240,0,false,gen++);
-        for (int mode: {2,3}) {
-            auto result=h.run(overscan,canvas,428.f/320,240,mode,false,gen++);
-            auto solid=h.run(white,canvas,428.f/320,240,mode,false,gen++);
-            const auto& vp=result.status.viewport;const auto& legacy=baseline.status.viewport;
-            check(vp.TopLeftX==legacy.TopLeftX&&vp.TopLeftY==legacy.TopLeftY&&vp.Width==legacy.Width&&vp.Height==legacy.Height,"wide active changed legacy viewport");
-            check(result.status.effective==mode&&result.status.easu_passes==1&&result.status.rcas_passes==(mode==3),"wide not dispatched");
-            check(solid.p==baseline.p,"wide active introduced or removed bars");
-            Size dest{result.status.target_w,result.status.target_h};auto ref=h.direct(overscan,dest,mode==3);
-            for(unsigned y=0;y<canvas.h;++y) for(unsigned x=0;x<canvas.w;++x) {
-                const int px=int(x)-int(vp.TopLeftX),py=int(y)-int(vp.TopLeftY);
-                // The hardware's fractional right/bottom viewport clip is the
-                // authority (some backends clip the fractional edge column).
-                uint32_t expected=rgba(0,0,0);
-                if(baseline.p[size_t(y)*canvas.w+x]!=expected) {
-                    check(px>=0&&py>=0&&unsigned(px)<dest.w&&unsigned(py)<dest.h,"visible pixel outside FSR surface");
-                    expected=ref[size_t(py)*dest.w+px];
-                }
-                check(result.p[size_t(y)*canvas.w+x]==expected,"wide visible texel/edge crop shifted");
+            auto crt=h.run(input,c,across,native_rows,1,smooth);
+            same_view(crt.status,baseline.status);
+            if(crt.status.viewport.Height>native_rows) {
+                check(crt.status.effective==1&&crt.status.reason==ScreenFilterResult::None,"CRT not effective");
+                check(crt.p==h.legacy(input,c,across,smooth,native_rows),"CRT reference pixel mismatch");
+                check(changes(crt.p,baseline.p),"CRT unchanged");
+            } else {
+                check(crt.status.effective==0&&crt.status.reason==ScreenFilterResult::UnsupportedSize&&crt.p==expected,"CRT fallback changed original");
             }
+            h.cleared();auto again=h.run(input,c,across,native_rows,1,smooth);
+            check(again.p==crt.p,"redraw after ClearState changed");
+            // Closing CRT after a redraw must not preserve its pixels.
+            check(h.run(input,c,across,native_rows,0,smooth).p==expected,"CRT effect persisted when off");
         }
+    };
+    for(Size c: {Size{80,48},Size{64,36},Size{112,72},Size{160,96},Size{111,67},Size{180,112}}) {
+        check_case(src,c,1,s.h);check_case(bgra,c,1,s.h);
+        auto a=h.run(src,c,1,s.h,0,false),b=h.run(bgra,c,1,s.h,0,false);
+        check(a.p==b.p,"BGRX/RGBA mismatch");
+        bars(a.p,c,integral(a.status.viewport));
+        std::printf("PASS 4:3 canvas=%ux%u original scalers/CRT/rejected screen modes (RGBA & BGRX)\n",c.w,c.h);
     }
-    std::puts("PASS overscanned/fractional wide FSR/RCAS framing and every visible texel; unchanged legacy bars");
-    Size c{160,96};auto crt=h.run(mono,c,1,24,1,true,gen++);v=integral(crt.status.viewport);auto p=crop(crt.p,c,v);
-    check(crt.status.effective==1&&!crt.status.easu_passes&&!crt.status.rcas_passes,"CRT wrongly filtered");bars(crt.p,c,v);
+    // Keep the legacy floating viewport and actual clipped wide overscan.
+    Size os{428,240};auto overscan=h.upload(os,fixture(os));
+    for(Size c:{Size{640,360},Size{641,361},Size{700,360},Size{640,400}}) {
+        check_case(overscan,c,428.f/320,os.h);
+        auto off=h.run(overscan,c,428.f/320,os.h,0,false);
+        const auto& vp=off.status.viewport;
+        std::printf("PASS wide/fractional canvas=%ux%u original crop %.1f,%.1f %.3fx%.3f\n",c.w,c.h,vp.TopLeftX,vp.TopLeftY,vp.Width,vp.Height);
+    }
+    Size c{160,96};auto crt=h.run(mono,c,1,24,1,true);auto v=integral(crt.status.viewport);auto p=crop(crt.p,c,v);
+    check(crt.status.effective==1,"CRT wrongly filtered");bars(crt.p,c,v);
     check(p[0]==constant[0]&&p[2*v.w]!=p[0]&&p[3*v.w]!=p[0]&&p[4*v.w]==p[0]&&p[7*v.w]==p[3*v.w],"CRT native pitch");
     for(unsigned y=0;y<v.h;++y)for(unsigned x=0;x<v.w;++x)check(p[size_t(y)*v.w+x]==p[size_t(y%4)*v.w],"CRT unstable phase");
-    auto low_res=h.run(src,{40,24},1,24,1,true,gen++);check(low_res.status.effective==0&&low_res.p==h.legacy(src,{40,24},1,true),"CRT low resolution fallback");
-    auto with=h.run(mono,c,1,24,1,true,gen++,true);auto marked=crt.p;for(unsigned y=0;y<2;++y)for(unsigned x=0;x<3;++x)marked[size_t(y)*c.w+x]=rgba(255,0,255);check(marked==with.p,"CRT overlay filtered");
+    auto low_res=h.run(src,{40,24},1,24,1,true);check(low_res.status.effective==0&&low_res.p==h.legacy(src,{40,24},1,true),"CRT low resolution fallback");
+    auto with=h.run(mono,c,1,24,1,true,true);auto marked=crt.p;for(unsigned y=0;y<2;++y)for(unsigned x=0;x<3;++x)marked[size_t(y)*c.w+x]=rgba(255,0,255);check(marked==with.p,"CRT overlay filtered");
     std::printf("PASS CRT native=24 source=48 viewport=96 pitch4 red=%u,%u,%u,%u\n",p[0]&255,p[v.w]&255,p[2*v.w]&255,p[3*v.w]&255);
     h.service_contract(src);
 }
