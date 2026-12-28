@@ -20,7 +20,9 @@ updater inventory need not change.
   row count, not the internal render height. Its base is the last legacy scaler;
   at one output row per native row or less it returns exactly to that scaler.
   CRT is scanlines only, not a full tube/curvature/afterglow simulator.
-* For EASU, fit the intended aspect into a centered integral active viewport.
+* For EASU, allocate integral output texels for the original floating viewport,
+  including its native wide overscan. Clip at the backbuffer exactly like the
+  unfiltered view; do not fit the full overscanned texture back into the window.
   Both destination axes must be strictly larger than source and at most twice
   source. The single EASU dispatch directly produces the actual target size;
   RCAS, when selected, executes exactly once at that same size with one stop.

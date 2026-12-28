@@ -16,13 +16,11 @@ D3D11_VIEWPORT legacy_view(UINT w,UINT h,float across) {
     dw=dh*4/3*across;
     return {float(int((w-dw)/2)),float(int((h-dh)/2)),dw,dh,0,1};
 }
-// New FSR path requires whole destination pixels and fits the same intended
-// aspect within the client. It leaves the legacy viewport entirely untouched.
-D3D11_VIEWPORT integral_view(D3D11_VIEWPORT v,UINT w,UINT h) {
-    const float fit=std::min({1.f,float(w)/v.Width,float(h)/v.Height});
-    UINT dw=std::clamp(UINT(std::lround(v.Width*fit)),1u,w);
-    UINT dh=std::clamp(UINT(std::lround(v.Height*fit)),1u,h);
-    return {float((w-dw)/2),float((h-dh)/2),float(dw),float(dh),0,1};
+// The original viewport starts at integer coordinates. Count its raster
+// samples (pixel centers >= 0 and < extent), including any overscan that
+// the backbuffer later clips. Fitting again would shrink only the FSR image.
+UINT sample_extent(float extent) {
+    return std::max(1u,UINT(std::ceil(std::max(0.f,extent-0.5f))));
 }
 }
 static_assert(sizeof(DisplayCB)==32);
@@ -51,8 +49,7 @@ ScreenFilterResult ScreenFilter::draw(ID3D11RenderTargetView* rt,ID3D11ShaderRes
     r.requested=mode; r.legacy_smooth=legacy_smooth; r.source_w=sw; r.source_h=sh;
     if (!source || !rt || !sw || !sh || !w || !h || !ctx_ || !ps_) return r;
     r.viewport=legacy_view(w,h,across);
-    auto target=integral_view(r.viewport,w,h);
-    r.target_w=UINT(target.Width); r.target_h=UINT(target.Height);
+    r.target_w=sample_extent(r.viewport.Width); r.target_h=sample_extent(r.viewport.Height);
     auto* srv=source; auto* shader=ps_.Get(); UINT draw_w=sw,draw_h=sh;
     if (mode==1) {
         if (!crt_) r.reason=ScreenFilterResult::Unavailable;
@@ -69,7 +66,7 @@ ScreenFilterResult ScreenFilter::draw(ID3D11RenderTargetView* rt,ID3D11ShaderRes
                 if (!cached) { r.easu_passes=1; r.rcas_passes=mode==3?1:0; }
                 cached_source_=source; cached_generation_=generation; cached_sw_=sw; cached_sh_=sh;
                 cached_w_=r.target_w; cached_h_=r.target_h; cached_mode_=mode;
-                srv=fsr_.result(); shader=copy_.Get(); r.viewport=target;
+                srv=fsr_.result(); shader=copy_.Get(); // same original framing, including clipped overscan
                 draw_w=r.target_w; draw_h=r.target_h;
             } else { cached_source_.Reset(); r.reason=ScreenFilterResult::Unavailable; }
         }
