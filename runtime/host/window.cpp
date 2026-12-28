@@ -61,6 +61,9 @@ static ComPtr<ID3D11Device> g_dev;
 static ComPtr<ID3D11DeviceContext> g_ctx;
 static ComPtr<IDXGISwapChain2> g_swap;
 static ScreenFilter g_screen;
+static ScreenFilterResult g_screen_last;
+static bool g_screen_seen;
+static int g_rendered_scale, g_rendered_wide;   // settings of the actual composed source
 static ComPtr<ID3D11Texture2D> g_tex;
 static ComPtr<ID3D11ShaderResourceView> g_srv;
 static Renderer g_renderer;
@@ -177,6 +180,7 @@ static bool render(VideoState& s, bool again = false) {     // again: the same p
     g_tex_w = g_renderer.w(); g_tex_h = g_renderer.h();
     g_across = (float)(s.width + 2 * side) / s.width;
     g_native_rows = (UINT)s.height;
+    g_rendered_scale = scale; g_rendered_wide = g_conf.wide;
     ++g_screen_generation;
     return true;
 }
@@ -213,12 +217,44 @@ static void screen_choose(int n) {
 }
 static std::wstring screen_name(int n) {
     switch (n) {
-    case 1: return T(L"柔化");
+    case 1: return T(L"關閉（柔化）");
     case 2: return T(L"CRT 掃描線");
     case 3: return L"FSR1 EASU";
     case 4: return T(L"FSR1＋弱 RCAS");
-    default: return T(L"清晰點陣");
+    default: return T(L"關閉（清晰點陣）");
     }
+}
+// Selection is saved independently of the result of the last presented draw.
+// The paused overlay can change detail before the renderer has a fresh game
+// picture. Never advertise that future setting as already active.
+static bool screen_waiting_for_picture() {
+    if (!g_screen_seen || g_screen_last.requested != g_conf.screen_filter) return true;
+    if (!g_own || !g_native_rows || !g_rendered_scale) return false;
+    int h = std::min(g_win_h, g_conf.wide ? g_win_w * 9 / 16 : g_win_w * 3 / 4);
+    int scale = g_conf.detail ? g_conf.detail : (h + (int)g_native_rows - 1) / (int)g_native_rows;
+    return g_rendered_scale != std::clamp(scale, 1, 8) || g_rendered_wide != g_conf.wide;
+}
+static std::wstring screen_status() {
+    std::wstring s = T(L"全畫面狀態：");
+    if (!g_conf.screen_filter) return s + T(L"關閉新增後處理");
+    if (screen_waiting_for_picture()) return s + T(L"等待新畫面（離開暫停選單）");
+    const auto& a = g_screen_last;
+    if (a.effective == a.requested) return s + T(L"實際啟用");
+    if (a.reason == ScreenFilterResult::UnsupportedSize) {
+        if (a.requested >= 2 && (a.target_w <= a.source_w || a.target_h <= a.source_h)) s += T(L"未啟用：沒有可放大空間");
+        else if (a.requested >= 2 && (a.target_w > 2ull * a.source_w || a.target_h > 2ull * a.source_h)) s += T(L"未啟用：倍率超過 2 倍");
+        else s += T(L"未啟用：尺寸不適用");
+    } else s += T(L"未啟用：暫不可用");
+    s += L" / "; s += a.legacy_smooth ? T(L"柔化") : T(L"清晰點陣");
+    return s;
+}
+static std::wstring screen_status_size() {
+    const auto& a = g_screen_last;
+    if (!g_screen_seen || !a.source_w || !a.source_h || !a.target_w || !a.target_h) return {};
+    wchar_t size[120];
+    swprintf(size, std::size(size), L"%u×%u → %u×%u  (%.2f× / %.2f×)", a.source_w, a.source_h,
+             a.target_w, a.target_h, double(a.target_w)/a.source_w, double(a.target_h)/a.source_h);
+    return std::wstring(T(L"目前畫面：")) + size;
 }
 static std::wstring times(int percent) { wchar_t s[32]; swprintf(s, 32, L"%d.%02d×", percent / 100, percent % 100); return s; }
 
@@ -465,7 +501,8 @@ static void draw_menu(float w, float h) {
     b->SetColor(D2D1::ColorF(0, 0, 0, .55f));
     g_d2d->FillRectangle(D2D1::RectF(0, 0, w, h), b.Get());
     int rows = page_rows();
-    float rh = std::min(h * .92f / (rows + 3.2f), 46.f), fs = rh * .56f, pw = std::min(w * .96f, rh * (g_page == P_MAIN ? 15.f : 19.f)), ph = rh * (rows + 3.2f);
+    float tail = g_page == P_MAIN ? 5.2f : 3.2f;
+    float rh = std::min(h * .92f / (rows + tail), 46.f), fs = rh * .56f, pw = std::min(w * .96f, rh * (g_page == P_MAIN ? 15.f : 19.f)), ph = rh * (rows + tail);
     g_panel = D2D1::RectF((w - pw) / 2, (h - ph) / 2, (w + pw) / 2, (h + ph) / 2);
     g_row_h = rh; g_rows_top = g_panel.top + rh * 1.9f;
     b->SetColor(D2D1::ColorF(0x10243A, .96f));
@@ -496,6 +533,10 @@ static void draw_menu(float w, float h) {
         }
     }
     std::wstring foot = g_page == P_MAIN ? g_status : g_page == P_TUNE ? tune_foot(g_row) : std::wstring(T(L"改的是目前進度，存檔後才會寫進存檔"));
+    if (g_page == P_MAIN) {
+        text(screen_status(), x, g_panel.bottom - rh * 3.05f, in, fs * .80f, 0xF2D27A);
+        text(screen_status_size(), x, g_panel.bottom - rh * 2.05f, in, fs * .76f, 0xAFC7DC);
+    }
     text(foot, x, g_panel.bottom - rh * 1.05f, in, fs * .8f, 0x8AA0B6);
     note();
 }
@@ -629,6 +670,8 @@ static void bar_fill(HMENU m, int which) {
         {
             const int ids[] = {ID_SHARP, ID_SMOOTH, ID_SCREEN_EFFECT + 2, ID_SCREEN_EFFECT + 3, ID_SCREEN_EFFECT + 4};
             filter_group(T(L"全畫面濾鏡"), screen_name, screen_choice(), ids);
+            add(ID_NONE, screen_status());
+            if (auto size = screen_status_size(); !size.empty()) add(ID_NONE, size);
         }
         line();
         add(ID_WATER, T(L"水面修正（船底沉入水中）"), g_conf.water == 1);
@@ -867,6 +910,7 @@ static bool draw() {
         } else if (changed && now.requested == 1 && now.reason == ScreenFilterResult::Unavailable)
             osd(T(L"全畫面濾鏡：無法啟用，沿用原顯示方式"));
         prev = now;
+        g_screen_last = now; g_screen_seen = now.source_w && now.source_h && now.target_w && now.target_h;
     }
     if (g_menu_open || GetTickCount64() < g_osd_until) {
         ComPtr<IDXGISurface> surf;
