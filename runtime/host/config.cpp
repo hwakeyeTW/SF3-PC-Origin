@@ -128,7 +128,12 @@ struct Num { const char* name; int Config::*v; int lo, hi; };
 static const Num kNums[] = {{"speed", &Config::speed, 100, 300}, {"enemy_speed", &Config::enemy_speed, 100, 300}, {"volume", &Config::volume, 0, 100}, {"window", &Config::window, 1, 8},
                             {"detail", &Config::detail, 0, 8}, {"wide", &Config::wide, 0, 1}, {"water", &Config::water, 0, 1}, {"smooth", &Config::smooth, 0, 1}, {"lang", &Config::lang, 0, 1}, {"ui", &Config::ui, 0, 1}, {"faces", &Config::faces, 0, 1}, {"bold", &Config::bold, 0, 1}, {"filter", &Config::filter, 0, 1}, {"texture", &Config::texture, 0, 2}, {"update_check", &Config::update_check, 0, 1}, {"deadzone", &Config::deadzone, 5, 90}};
 
+static const char* const kTexture2d[] = {"nearest", "scale2x", "mmpx", "easu", "easu_rcas_weak"};
+static const char* const kScreenModes[] = {"crt", "fsr_easu", "fsr_easu_rcas_weak"};
 void config_load() {
+    g_conf.texture2d = 0;
+    g_conf.screen_filter = 0;
+    std::string screen;
     g_tune.blood = 1;               // it asks before it changes anything
     g_tune.fix = 1;                 // a wrong number of the original's: put right unless the player wants it back
     std::ifstream f(exe_dir() + "settings.ini");
@@ -143,6 +148,11 @@ void config_load() {
         for (int i = 0; i < 4; ++i) if (k == "disc" + std::to_string(i + 1)) g_conf.discs[i] = v;
         if (k == "font") g_conf.font = v;
         if (k == "update_skip") g_conf.update_skip = v;
+        if (k == "texture2d") {
+            g_conf.texture2d = 0;
+            for (int i = 0; i < 5; ++i) if (v == kTexture2d[i]) g_conf.texture2d = i;
+        }
+        if (k == "screen_filter") screen = v;
         if (k == "tune") tune_set(v);
         if (k == "controller") pad_line(v);
         if (k == "fullscreen") g_conf.fullscreen = v == "1";
@@ -161,6 +171,11 @@ void config_load() {
             to[1] = y < lo || y > hi ? lo : y;
         }
     }
+    // Interpret the final-screen selector after all legacy keys: setting order
+    // cannot change the fallback. A missing or unknown token keeps the legacy scaler.
+    if (screen == "sharp") g_conf.filter = 0;
+    else if (screen == "smooth") g_conf.filter = 1;
+    else for (int i = 0; i < 3; ++i) if (screen == kScreenModes[i]) g_conf.screen_filter = i + 1;
     g_ui = g_conf.ui;
     // settings of an earlier version: an action it did not have leaves its keys to those the player gave them to
     for (int a = 0; a < ACT_COUNT; ++a) if (!said[a]) for (int& k : g_conf.key[a])
@@ -178,6 +193,11 @@ void config_save() {
     for (int i = 0; i < 4; ++i) if (!g_conf.discs[i].empty()) std::fprintf(f, "disc%d=%s\n", i + 1, g_conf.discs[i].c_str());
     if (!g_conf.update_skip.empty()) std::fprintf(f, "update_skip=%s\n", g_conf.update_skip.c_str());
     for (const Num& n : kNums) std::fprintf(f, "%s=%d\n", n.name, g_conf.*n.v);
+    const int two = g_conf.texture2d;
+    const int post = g_conf.screen_filter;
+    std::fprintf(f, "texture2d=%s\nscreen_filter=%s\n",
+                 kTexture2d[two >= 0 && two <= 4 ? two : 0],
+                 post >= 1 && post <= 3 ? kScreenModes[post - 1] : g_conf.filter ? "smooth" : "sharp");
     std::fprintf(f, "; keys are Windows virtual-key codes, pads are numbered as in config.h\n");
     for (int a = 0; a < ACT_COUNT; ++a) {
         std::fprintf(f, "key.%s=%d,%d\n", kActionId[a], g_conf.key[a][0], g_conf.key[a][1]);
