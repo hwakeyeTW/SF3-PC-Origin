@@ -16,10 +16,11 @@ struct Shape {
 ByteAddressBuffer vram : register(t0);
 StructuredBuffer<Shape> shapes : register(t1);
 StructuredBuffer<uint> tiles : register(t2);    // a tile's first and last + 1 place in this same buffer, then shape numbers
+Texture2D<float4> material_atlas : register(t4); // bounded per-material RGBA8 atlas
 Texture2D<float> letters : register(t3);        // letters of a font of the computer at the output's resolution
 RWTexture2D<uint> fb : register(u0);
-RWTexture2D<uint> fine : register(u1);          // where a letter covers a dot in part: how much (1-254) | the dot under it << 16
-cbuffer PassInfo : register(b0) { int scale; int left; int tiles_across; int side; }     // left: dots of the framebuffer before dot 0; side: how far a clip at the picture's edge moves out;
+RWTexture2D<uint> fine : register(u1);          // glyph low8 coverage+under; material bit8 with low8 zero, packed RGB23 in bits9..31
+cbuffer PassInfo : register(b0) { int scale; int left; int tiles_across; int side; int reset_material; int3 pad; }     // left: dots of the framebuffer before dot 0; side: how far a clip at the picture's edge moves out;
 #define TILE 8
 
 uint V16(uint a) { uint v = vram.Load(a & 0x7FFFC); uint h = (a & 2) ? v >> 16 : v & 0xFFFF; return (h & 0xFF) << 8 | h >> 8; }
@@ -57,6 +58,21 @@ bool texel(Shape s, uint x, uint y, out uint col) {
     else if (format == 3) col = (s.colour & 0xFF80) | (v & 127);
     else if (format == 4) col = (s.colour & 0xFF00) | v;
     return true;
+}
+
+// Cache output may select a different colour but never a different raw pixel
+// or coverage. The VDP2 compositor is the final direct-colour authority.
+uint material_sample(Shape s, float2 at, uint col) {
+    if (!(col & 0x8000)) return 0;
+    int factor = (int)s.sink.z;
+    int2 size = int2(s.size & 0xFFFF, s.size >> 16);
+    int2 texel_at = clamp((int2)floor(at * factor + 1.0 / 2048), 0, size * factor - 1);
+    uint4 c = (uint4)(saturate(material_atlas.Load(int3((int2)s.sink.xy + texel_at, 0))) * 255.0 + 0.5);
+    if (c.a < 128) return 0;                  // no transparent replacement of a drawn centre
+    c.b &= 254;                               // 8+8+7 colour bits alongside the exclusive marker
+    uint3 original = uint3(col & 31, col >> 5 & 31, col >> 10 & 31) << 3;
+    if (all(original == c.rgb)) return 0;
+    return 0x100 | (c.r << 9) | (c.g << 17) | ((c.b >> 1) << 25);
 }
 
 float far(float2 v) { v = abs(v); return max(v.x, v.y); }
@@ -182,7 +198,8 @@ bool texture_at(Shape s, float2 at, float foot, out float3 col) {
 #endif
 
 // Draws the shape's dot over `under`, at u, v in its own space; lu, lv: its lengths in dots there.
-bool paint(Shape s, uint kind, float u, float v, float lu, float lv, inout uint under) {
+bool paint(Shape s, uint kind, float u, float v, float lu, float lv, inout uint under, out uint material) {
+    material = 0;
     uint col = s.colour;
 #ifdef TEXTURE
     bool smooth = false;
@@ -200,6 +217,7 @@ bool paint(Shape s, uint kind, float u, float v, float lu, float lv, inout uint 
 #else
         if (!texel(s, t.x, t.y, col)) return false;
 #endif
+        if (s.mode >> 29 & 1) material = material_sample(s, at, col);
     }
 #ifdef TEXTURE
     else if (s.mode >> 27 & 3) { smooth = true; fine_col = (float3)split(col); }        // a plain face of a model, for its shades
@@ -252,6 +270,11 @@ void ink(uint col, float much, inout uint now, inout uint part) {
 }
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+    if (reset_material) {
+        uint mark = fine[id.xy];
+        if ((mark & 0x1FF) == 0x100) fine[id.xy] = 0;
+        return;
+    }
     float2 p = ((float2)id.xy + 0.5) / scale - float2(left, 0);     // in dots; dot n is n to n + 1
     int2 dot_at = (int2)floor(p);
     uint tile = (id.y / scale / TILE) * tiles_across + id.x / scale / TILE;
@@ -282,12 +305,14 @@ void main(uint3 id : SV_DispatchThreadID) {
                 ink(V16(s.colour * 8 + 2), letters.Load(int3(cell + t, 0)), now, part);
                 continue;
             }
-            if (paint(s, 0, len.x > 0 ? q.x / len.x : 0, len.y > 0 ? q.y / len.y : 0, len.x, len.y, now)) part = 0;
+            uint material;
+            if (paint(s, 0, len.x > 0 ? q.x / len.x : 0, len.y > 0 ? q.y / len.y : 0, len.x, len.y, now, material)) part = material;
             continue;
         }
         float u;
         if (kind == 3) {
-            if (on_line(p, a, s.b, u)) { if (paint(s, 3, u, 0, far(s.b - s.a), 0, now)) part = 0; }
+            uint material;
+            if (on_line(p, a, s.b, u)) { if (paint(s, 3, u, 0, far(s.b - s.a), 0, now, material)) part = material; }
             continue;
         }
         // The dot at u along the line that joins the two sides, v down them: a + e u + f v + g u v = p
@@ -295,7 +320,8 @@ void main(uint3 id : SV_DispatchThreadID) {
         float lv = max(far(f), far(s.c - s.b));
         if (abs(cross2(e, f)) + abs(cross2(s.c - s.b, s.c - s.d)) + abs(cross2(e, s.c - s.b)) < 0.5) {    // no area: a line
             float2 to = far(s.c - s.a) >= max(far(e), far(f)) ? s.c : far(e) >= far(f) ? s.b : s.d;
-            if (on_line(p, a, to, u)) { if (paint(s, kind, u, u, far(e), lv, now)) part = 0; }
+            uint material;
+            if (on_line(p, a, to, u)) { if (paint(s, kind, u, u, far(e), lv, now, material)) part = material; }
             continue;
         }
         // cross(h - f v, e + g v) = 0, a quadratic in v
@@ -316,8 +342,9 @@ void main(uint3 id : SV_DispatchThreadID) {
             bool goes_on = (dot_at.x < 0 && (s.mode >> 24 & 1)) || (dot_at.x > s.sys.x && (s.mode >> 25 & 1));    // its edge's colours, beside the original picture
             if (goes_on) u = saturate(u);
             else if (u * lu < -0.5 || (u - 1) * lu >= 0.5) continue;
-            done = paint(s, kind, u, v, lu, lv, now);
-            if (done) part = 0;
+            uint material;
+            done = paint(s, kind, u, v, lu, lv, now, material);
+            if (done) part = material;
             if (done && (s.mode >> 23 & 1)) {   // above the dot's 16 bits: how deep it is under water
                 float deep = lerp(lerp(s.sink.x, s.sink.y, saturate(u)), lerp(s.sink.w, s.sink.z, saturate(u)), saturate(v));
                 if (deep > 0) now = (now & 0xFF00FFFF) | (1 + (uint)(min(deep, 1) * 254)) << 16;

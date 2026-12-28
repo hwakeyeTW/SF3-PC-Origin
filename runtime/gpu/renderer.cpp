@@ -40,7 +40,7 @@ bool Renderer::open(ID3D11Device* d, ID3D11DeviceContext* c) {
     HR(shader("SF3_VDP2_CSO", g_vdp2_main, sizeof g_vdp2_main, vdp2_));
     HR(shader("SF3_VDP1_CSO", g_vdp1_main, sizeof g_vdp1_main, vdp1_));
     HR(shader("SF3_VDP1_SMOOTH_CSO", g_vdp1_smooth, sizeof g_vdp1_smooth, vdp1_smooth_));
-    D3D11_BUFFER_DESC b1{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    D3D11_BUFFER_DESC b1{32, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
     HR(d->CreateBuffer(&b1, nullptr, &cb1_));
     if (!buffer(tex_, tex_v_, 0x80000, 0)) return false;
     D3D11_BUFFER_DESC b{sizeof(FrameCB), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
@@ -71,10 +71,27 @@ static void widen(Vdp1Shape& s, int side) {
     for (auto* p : v) p[0] += p[0] == lo ? -side : side;
 }
 
+// Clear only stale material overrides when a live setting changes. Do not
+// erase a translated glyph's fractional coverage or the real VDP1 framebuffer.
+void Renderer::clear_material_markers(int scale) {
+    int c[8]={scale,kSide,512/8,0,1,0,0,0};
+    ctx_->UpdateSubresource(cb1_.Get(),0,nullptr,c,0,0);
+    ctx_->CSSetShader(vdp1_.Get(),nullptr,0);
+    ctx_->CSSetConstantBuffers(0,1,cb1_.GetAddressOf());
+    for(int i=0;i<2;++i) {
+        ID3D11UnorderedAccessView* u[2]={nullptr,fine_u_[i].Get()};
+        ctx_->CSSetUnorderedAccessViews(0,2,u,nullptr);
+        ctx_->Dispatch(512*scale/8,256*scale/8,1);
+        ID3D11UnorderedAccessView* none[2]={};
+        ctx_->CSSetUnorderedAccessViews(0,2,none,nullptr);
+    }
+}
+
 // VDP1's passes onto its two framebuffers, kept at the output's resolution.
 bool Renderer::passes(Vdp1Stream& s, int scale, int side) {
     const int across = 512 / 8, down = 256 / 8;
-    if (scale != fb_scale_) {                   // the framebuffers start empty; the next list fills them
+    const bool fresh = scale != fb_scale_;
+    if (fresh) {                   // the framebuffers start empty; the next list fills them
         for (int i = 0; i < 2; ++i) {
             fb_[i].Reset(); fb_u_[i].Reset(); fb_v_[i].Reset();
             fine_[i].Reset(); fine_u_[i].Reset(); fine_v_[i].Reset();
@@ -91,9 +108,14 @@ bool Renderer::passes(Vdp1Stream& s, int scale, int side) {
         }
         fb_scale_ = scale;
     }
+    const int material_mode = scale>=2 && texture2d>=1 && texture2d<=4 ? texture2d : 0;
+    if (!fresh && material_mode_ != material_mode) clear_material_markers(scale);
+    material_mode_=material_mode;
+    material2d_.select(dev_,ctx_,material_mode,scale);
     std::vector<uint32_t> list;
     for (Vdp1Pass& p : s.passes) {
         if (p.shapes.empty()) continue;
+        material2d_.prepare(p);
         bool fonts = !font.empty() && letters_.begin(dev_, ctx_, font, scale);
         bins_.resize((size_t)across * down);
         for (auto& b : bins_) b.clear();
@@ -144,9 +166,9 @@ bool Renderer::passes(Vdp1Stream& s, int scale, int side) {
         box.right = (UINT)list.size() * 4;
         ctx_->UpdateSubresource(tiles_.Get(), 0, &box, list.data(), 0, 0);
         if (p.vram) ctx_->UpdateSubresource(tex_.Get(), 0, nullptr, p.vram->data(), 0, 0);
-        int c[4] = {scale, kSide, across, side};
+        int c[8] = {scale, kSide, across, side, 0, 0, 0, 0};
         ctx_->UpdateSubresource(cb1_.Get(), 0, nullptr, c, 0, 0);
-        ID3D11ShaderResourceView* v[5] = {tex_v_.Get(), shapes_v_.Get(), tiles_v_.Get(), fonts ? letters_.view() : nullptr, nullptr};
+        ID3D11ShaderResourceView* v[5] = {tex_v_.Get(), shapes_v_.Get(), tiles_v_.Get(), fonts ? letters_.view() : nullptr, material2d_.view()};
         ID3D11UnorderedAccessView* u[2] = {fb_u_[p.fb].Get(), fine_u_[p.fb].Get()};
         ctx_->CSSetShader((texture ? vdp1_smooth_ : vdp1_).Get(), nullptr, 0);
         ctx_->CSSetShaderResources(0, 5, v);
@@ -155,6 +177,10 @@ bool Renderer::passes(Vdp1Stream& s, int scale, int side) {
         ctx_->Dispatch((UINT)((352 + 2 * kSide) * scale + 7) / 8, (UINT)(240 * scale + 7) / 8, 1);     // what a picture can show of it
         ID3D11UnorderedAccessView* nu[2] = {};
         ctx_->CSSetUnorderedAccessViews(0, 2, nu, nullptr);
+        // The next material miss may write the atlas and run another compute
+        // kernel; unbind its SRV before an upload/copy.
+        ID3D11ShaderResourceView* no_atlas=nullptr;
+        ctx_->CSSetShaderResources(4,1,&no_atlas);
     }
     s.passes.clear();
     return true;
@@ -196,6 +222,38 @@ bool Renderer::draw(VideoState& s, int scale, int left, int right, int hide) {
     ctx_->CSSetShaderResources(0, 5, nv);
     ctx_->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
     return true;
+}
+
+// Opt-in headless QA readback. No normal render or settings path writes this.
+bool Renderer::material_probe(const VideoState& s,const char* path) {
+    auto count=material2d_.stats();
+    if(auto* f=std::fopen((std::string(path)+".material.stats").c_str(),"w")) {
+        std::fprintf(f,"own_sprites=%d\nhits=%llu\nuploads=%llu\nrejected=%llu\nfull=%llu\nresets=%llu\nfailures=%llu\nentries=%zu\nkey_bytes=%zu\n",
+            int(s.own_sprites),(unsigned long long)count.hits,(unsigned long long)count.uploads,
+            (unsigned long long)count.rejected,(unsigned long long)count.full,(unsigned long long)count.resets,
+            (unsigned long long)count.failures,material2d_.entries(),material2d_.key_bytes());
+        if(std::fclose(f)!=0)return false;
+    } else return false;
+    if(!s.own_sprites)return true;
+    D3D11_TEXTURE2D_DESC d{}; fb_[s.shown]->GetDesc(&d);
+    d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    Ptr<ID3D11Texture2D> staging;HR(dev_->CreateTexture2D(&d,nullptr,&staging));
+    std::vector<uint32_t> words(size_t(d.Width)*d.Height*2);
+    ID3D11Texture2D* from[2]={fb_[s.shown].Get(),fine_[s.shown].Get()};
+    for(int i=0;i<2;++i){
+        ctx_->CopyResource(staging.Get(),from[i]);
+        D3D11_MAPPED_SUBRESOURCE m{};HR(ctx_->Map(staging.Get(),0,D3D11_MAP_READ,0,&m));
+        for(UINT y=0;y<d.Height;++y) {
+            auto* row=static_cast<const uint8_t*>(m.pData)+size_t(y)*m.RowPitch;
+            std::memcpy(words.data()+(size_t(i)*d.Height+y)*d.Width,row,size_t(d.Width)*4);
+        }
+        ctx_->Unmap(staging.Get(),0);
+    }
+    auto* f=std::fopen((std::string(path)+".material.bin").c_str(),"wb");
+    if(!f)return false;
+    uint32_t wh[2]={d.Width,d.Height};
+    bool ok=std::fwrite(wh,sizeof(uint32_t),2,f)==2&&std::fwrite(words.data(),sizeof(uint32_t),words.size(),f)==words.size();
+    return std::fclose(f)==0&&ok;
 }
 
 bool Renderer::read(Frame& f) {
