@@ -1,0 +1,3 @@
+# The vendored source hashes are fixed. Preserve upstream LF bytes on Windows.
+ffx_a.h text eol=lf
+ffx_fsr1.h text eol=lf

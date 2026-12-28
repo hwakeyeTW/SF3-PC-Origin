@@ -79,6 +79,10 @@ def main():
         if not f.endswith('.pic') or '--pictures' in sys.argv: copy(f, OUT + f)     # title cards hold pictures of the game: for one's own use only
     for f in glob.glob('docs/player/*'): copy(f, OUT + os.path.basename(f))
     copy('LICENSE', OUT + 'licenses/SF3-PC-Origin.txt')
+    # Preserve the exact managed-file inventory accepted by existing releases'
+    # updater, while including the MIT notices for the linked FSR1 code.
+    with open(OUT + 'licenses/SF3-PC-Origin.txt', 'ab') as notice, open('third_party/fidelityfx-fsr1/LICENSE.txt', 'rb') as fsr:
+        notice.write(b'\n\n----- AMD FidelityFX FSR1 third-party notice -----\n\n' + fsr.read())
     copy('third_party/saturn-recomp/LICENSE', OUT + 'licenses/saturn-recomp.txt')
     copy('third_party/saturn-recomp/THIRD_PARTY.md', OUT + 'licenses/saturn-recomp-third-party.txt')
     m = 'third_party/saturn-recomp/runtime/third_party/musashi/'
