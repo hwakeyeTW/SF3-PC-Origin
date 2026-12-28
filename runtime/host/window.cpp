@@ -371,8 +371,8 @@ static std::wstring main_value(int row) {
     }
     return s;
 }
-static const wchar_t* const kMainName[M_ROWS] = {L"繼續遊戲", L"即時存檔", L"即時讀檔", L"倍速（移動、對話、戰場）", L"倍速數值", L"敵方回合加速", L"減少停頓", L"音量", L"全螢幕", L"語言", L"中文字型", L"視窗大小", L"畫面比例", L"內部解析度", L"2D 素材濾鏡", L"貼圖（3D 模型）",
-                                                 L"全畫面後處理", L"水面修正（船底沉入水中）", L"搖桿推多少才動", L"數值與難度…", L"按鍵設定…", L"結束遊戲"};
+static const wchar_t* const kMainName[M_ROWS] = {L"繼續遊戲", L"即時存檔", L"即時讀檔", L"倍速（移動、對話、戰場）", L"倍速數值", L"敵方回合加速", L"減少停頓", L"音量", L"全螢幕", L"語言", L"中文字型", L"視窗大小", L"畫面比例", L"內部解析度", L"2D 素材濾鏡", L"3D 材質濾鏡",
+                                                 L"全畫面濾鏡", L"水面修正（船底沉入水中）", L"搖桿推多少才動", L"數值與難度…", L"按鍵設定…", L"結束遊戲"};
 
 static PadConf* g_new_pad;                      // the one the note was about, until another is used
 static void guide_open();
@@ -536,10 +536,10 @@ static void bar_fill(HMENU m, int which) {
         InsertMenuItemW(m, (UINT)GetMenuItemCount(m), TRUE, &i);
     };
     auto line = [&] { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); };
-    auto filter_group = [&](const wchar_t* title, const auto& name, int selected, const int (&ids)[5]) {
+    auto filter_group = [&](const wchar_t* title, const auto& name, int selected, const auto& ids) {
         HMENU sub = CreatePopupMenu();
         if (!sub) return;
-        for (int n = 0; n < 5; ++n) {
+        for (int n = 0; n < (int)std::size(ids); ++n) {
             std::wstring label = name(n);
             MENUITEMINFOW i{sizeof i, MIIM_ID | MIIM_STRING | MIIM_STATE | MIIM_FTYPE};
             i.fType = MFT_RADIOCHECK;
@@ -622,11 +622,13 @@ static void bar_fill(HMENU m, int which) {
             const int ids[] = {ID_TEXTURE2D, ID_TEXTURE2D + 1, ID_TEXTURE2D + 2, ID_TEXTURE2D + 3, ID_TEXTURE2D + 4};
             filter_group(T(L"2D 素材濾鏡"), texture2d_name, g_conf.texture2d, ids);
         }
-        for (int v = 0; v < 3; ++v) add(ID_TEXTURE + v, T(L"3D 模型貼圖：") + texture_name(v), g_conf.texture == v, true);
-        line();
+        {
+            const int ids[] = {ID_TEXTURE, ID_TEXTURE + 1, ID_TEXTURE + 2};
+            filter_group(T(L"3D 材質濾鏡"), texture_name, g_conf.texture, ids);
+        }
         {
             const int ids[] = {ID_SHARP, ID_SMOOTH, ID_SCREEN_EFFECT + 2, ID_SCREEN_EFFECT + 3, ID_SCREEN_EFFECT + 4};
-            filter_group(T(L"全畫面後處理"), screen_name, screen_choice(), ids);
+            filter_group(T(L"全畫面濾鏡"), screen_name, screen_choice(), ids);
         }
         line();
         add(ID_WATER, T(L"水面修正（船底沉入水中）"), g_conf.water == 1);
