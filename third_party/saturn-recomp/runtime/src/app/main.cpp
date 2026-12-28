@@ -73,9 +73,9 @@
 #include "text.h"
 #include "tune.h"
 #include "sf3.h"
+#include "material_filter_modes.h"
 #ifdef SF3_NATIVE
 #include "sf3_media.h"
-#include "material_filter_modes.h"
 #endif
 #include "host.h"
 #include <algorithm>
