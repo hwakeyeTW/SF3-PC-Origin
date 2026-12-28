@@ -23,7 +23,7 @@ using Pixels=std::vector<uint32_t>;
 static uint32_t rgba(unsigned r,unsigned g,unsigned b) { return r|(g<<8)|(b<<16)|0xff000000; }
 struct Size { unsigned w,h; };
 struct View { unsigned x,y,w,h; };
-static View integral(D3D11_VIEWPORT v) { return {unsigned(v.TopLeftX),unsigned(v.TopLeftY),unsigned(v.Width),unsigned(v.Height)}; }
+static View integral(D3D11_VIEWPORT v) { return {unsigned(v.TopLeftX),unsigned(v.TopLeftY),unsigned(std::ceil(v.Width-.5f)),unsigned(std::ceil(v.Height-.5f))}; }
 struct Image { Size s; ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv; ComPtr<ID3D11RenderTargetView> rt; };
 struct Draw { ScreenFilterResult status; Pixels p; };
 static Pixels crop(const Pixels& p,Size c,View v) {
@@ -159,8 +159,39 @@ static void test(Harness& h) {
         std::printf("PASS source=%ux%u canvas=%ux%u target=%ux%u effective=%d/%d reason=%d/%d passes=%u+%u/%u+%u changed=%u/%u\n",s.w,s.h,c.w,c.h,d.w,d.h,e.status.effective,r.status.effective,(int)e.status.reason,(int)r.status.reason,e.status.easu_passes,e.status.rcas_passes,r.status.easu_passes,r.status.rcas_passes,changes(e.p,sharp),changes(r.p,e.p));
     }
     Size ws{64,36},wc{128,64};auto wide=h.upload(ws,fixture(ws));auto w=h.run(wide,wc,4.f/3,36,3,false,gen++);auto v=integral(w.status.viewport);
-    check(w.status.effective==3&&w.status.easu_passes==1&&w.status.rcas_passes==1&&crop(w.p,wc,v)==h.direct(wide,{v.w,v.h},true),"wide route");bars(w.p,wc,v);
+    check(w.status.effective==3&&w.status.easu_passes==1&&w.status.rcas_passes==1,"wide dispatch");bars(w.p,wc,v);
+    auto wide_ref=h.direct(wide,{w.status.target_w,w.status.target_h},true);
+    for(unsigned y=0;y<unsigned(w.status.viewport.Height);++y) for(unsigned x=0;x<unsigned(w.status.viewport.Width);++x)
+        check(w.p[size_t(y+v.y)*wc.w+x+v.x]==wide_ref[size_t(y)*w.status.target_w+x],"wide interior was resampled");
     std::printf("PASS wide viewport=%u,%u %ux%u\n",v.x,v.y,v.w,v.h);
+    // Real 320+54+54-wide-dot geometry: default framing crops the
+    // horizontal overscan, never shrinking the entire picture (including Y).
+    Size os{428,240}; auto overscan=h.upload(os,fixture(os));
+    auto white=h.upload(os,Pixels(size_t(os.w)*os.h,rgba(255,255,255)));
+    for(Size canvas: {Size{640,360},Size{641,361},Size{700,360},Size{640,400}}) {
+        auto baseline=h.run(white,canvas,428.f/320,240,0,false,gen++);
+        for (int mode: {2,3}) {
+            auto result=h.run(overscan,canvas,428.f/320,240,mode,false,gen++);
+            auto solid=h.run(white,canvas,428.f/320,240,mode,false,gen++);
+            const auto& vp=result.status.viewport;const auto& legacy=baseline.status.viewport;
+            check(vp.TopLeftX==legacy.TopLeftX&&vp.TopLeftY==legacy.TopLeftY&&vp.Width==legacy.Width&&vp.Height==legacy.Height,"wide active changed legacy viewport");
+            check(result.status.effective==mode&&result.status.easu_passes==1&&result.status.rcas_passes==(mode==3),"wide not dispatched");
+            check(solid.p==baseline.p,"wide active introduced or removed bars");
+            Size dest{result.status.target_w,result.status.target_h};auto ref=h.direct(overscan,dest,mode==3);
+            for(unsigned y=0;y<canvas.h;++y) for(unsigned x=0;x<canvas.w;++x) {
+                const int px=int(x)-int(vp.TopLeftX),py=int(y)-int(vp.TopLeftY);
+                // The hardware's fractional right/bottom viewport clip is the
+                // authority (some backends clip the fractional edge column).
+                uint32_t expected=rgba(0,0,0);
+                if(baseline.p[size_t(y)*canvas.w+x]!=expected) {
+                    check(px>=0&&py>=0&&unsigned(px)<dest.w&&unsigned(py)<dest.h,"visible pixel outside FSR surface");
+                    expected=ref[size_t(py)*dest.w+px];
+                }
+                check(result.p[size_t(y)*canvas.w+x]==expected,"wide visible texel/edge crop shifted");
+            }
+        }
+    }
+    std::puts("PASS overscanned/fractional wide FSR/RCAS framing and every visible texel; unchanged legacy bars");
     Size c{160,96};auto crt=h.run(mono,c,1,24,1,true,gen++);v=integral(crt.status.viewport);auto p=crop(crt.p,c,v);
     check(crt.status.effective==1&&!crt.status.easu_passes&&!crt.status.rcas_passes,"CRT wrongly filtered");bars(crt.p,c,v);
     check(p[0]==constant[0]&&p[2*v.w]!=p[0]&&p[3*v.w]!=p[0]&&p[4*v.w]==p[0]&&p[7*v.w]==p[3*v.w],"CRT native pitch");
