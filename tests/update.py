@@ -6,8 +6,11 @@ python -X utf8 tests/update.py build/update-tests-d/update_tool.exe
 Offline adapter: same updater core, fabricated HTTPS response bytes and process-ready callback,
 never a real download or simulated EXE launch. After packaging, also validate the actual ZIP
 with the installed updater's Python extractor (not a real online upgrade):
-python -X utf8 tests/update.py build/update-tests-d/update_tool.exe --package-zip dist/SF3-PC-Origin-hwakeye-mod-v1.0.0.zip --package-dir dist/SF3-PC-Origin --installed-dir dist/SF3-PC-Origin
-Use clean, isolated release packages, not your everyday game installation.
+python -X utf8 tests/update.py build/update-tests-d/update_tool.exe --package-zip dist/SF3-PC-Origin-hwakeye-mod-v1.0.1.zip --package-dir dist/SF3-PC-Origin --installed-dir OLD/SF3-PC-Origin
+OLD must be a clean extraction of the checksum-verified published v1.0.0 ZIP,
+not the new package directory or a player's installation. The synthetic core
+tests default to a v1.0.1 update_tool.exe; to replay the original v1.0.0
+fixture, supply the v1.0.0 tool and --core-version 1.0.0 instead.
 """
 import argparse
 import hashlib
@@ -24,7 +27,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = 'SF3-PC-Origin.exe'
-TAG = 'hwakeye-mod-v1.0.1'    # the installed, actual build is v1.0.0
+# Explicit test oracles, never inferred from the tool, header or candidate ZIP.
+# Installed core: (previous for recovery, next synthetic release, later release).
+CORE_FIXTURES = {'1.0.0': ('0.9.0', '1.0.1', '1.0.2'),
+                 '1.0.1': ('1.0.0', '1.0.2', '1.0.3')}
+PACKAGE_NAME = 'SF3-PC-Origin-hwakeye-mod-v1.0.1.zip'   # actual release target, not synthetic
 PREFIX = 'SF3-PC-Origin/'
 # Enumerate the expected release contract independently of extractor implementation.
 DOCS = ('使用說明.txt', '安裝說明.txt', '使い方.txt', 'インストールガイド.txt', '授權.txt', 'ライセンス.txt')
@@ -78,7 +85,7 @@ def zip_fixture(extra=(), omit=(), symlink=False):
     return data.getvalue(), names
 
 
-def case(tool, mode='success', expect=2, extra=(), omit=(), tag=TAG, fields=None,
+def case(tool, mode='success', expect=2, extra=(), omit=(), *, tag, fields=None,
          mutate_asset=None, raw=None, symlink=False, retry=False, flags=None, asset_name=None, download_tag=None):
     global CASES
     data, names = zip_fixture(extra, omit, symlink)
@@ -143,7 +150,7 @@ def raw_json(meta, change):
     return change(json.dumps(meta)).encode()
 
 
-def journal_cases(tool):
+def journal_cases(tool, previous, installed, target):
     cases = 0
     for mode in ('owned-stale','foreign','owned-unknown','new-version-pending','new-version-committed',
                  'bad-live','duplicate','bad-hash','bad-path','bad-version','exe-order','old-version-partial','old-version-committed'):
@@ -166,7 +173,7 @@ def journal_cases(tool):
                 if mode=='owned-unknown':put('update/other.txt',b'foreign')
             if mode not in ('owned-stale','foreign','owned-unknown'):
                 current_before=mode.startswith('old-version')
-                start,end=('1.0.0','1.0.1') if current_before else ('0.9.0','1.0.0')
+                start,end=(installed,target) if current_before else (previous,installed)
                 if mode=='bad-version':start=end
                 names=sorted((REQUIRED|TRIPLE)-{EXE})+[EXE]
                 if mode=='exe-order':names=[EXE]+names[:-1]
@@ -208,7 +215,8 @@ def journal_cases(tool):
 
 def check_package(package_zip, package_dir, installed_dir):
     # Compare the complete, clean generated package and zipped files (not a game installation).
-    assert package_zip.name == 'SF3-PC-Origin-hwakeye-mod-v1.0.0.zip', 'unexpected release asset name'
+    assert package_zip.name == PACKAGE_NAME, 'unexpected release asset name'
+    assert not installed_dir.samefile(package_dir), 'use the old installed extractor, not the candidate copy'
     with zipfile.ZipFile(package_zip) as z:
         files = [i for i in z.infolist() if not i.is_dir()]
         assert all(i.filename.startswith(PREFIX) for i in files)
@@ -241,6 +249,8 @@ def main():
     if not __debug__: sys.exit('assertions required')
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('tool',type=Path)
+    ap.add_argument('--core-version', choices=CORE_FIXTURES, default='1.0.1',
+                    help='installed version compiled into the synthetic Windows test tool')
     ap.add_argument('--package-zip',type=Path)
     ap.add_argument('--package-dir',type=Path)
     ap.add_argument('--installed-dir',type=Path)
@@ -248,14 +258,19 @@ def main():
     tool=args.tool.resolve(strict=True)
     package=[args.package_zip,args.package_dir,args.installed_dir]
     if any(package) and not all(package): ap.error('all three package paths are required')
-    c=lambda *a,**kw:case(tool,*a,**kw)
+    installed = args.core_version
+    previous,target,later = CORE_FIXTURES[installed]
+    target_tag = 'hwakeye-mod-v' + target
+    def c(*a, **kw):
+        kw.setdefault('tag',target_tag)
+        case(tool,*a,**kw)
     c('policy',0)             # only pure URL rules
     c(expect=0)
-    c('look',0,flags='1.0.1 0 0')
+    c('look',0,flags=f'{target} 0 0')
     for tag in ('v1.12.0','hwakeye-mod-v1.0.1-alpha','hwakeye-mod-v01.0.1','hwakeye-mod-v1.0','hwakeye-mod-v1.0.1 ',
                 'hwakeye-mod-v4294967296.0.0','hwakeye-mod-v1.-1.1','hwakeye-mod-v1.0.1.0'):
         c(expect=4,tag=tag)
-    c(expect=3,tag='hwakeye-mod-v1.0.0')
+    c(expect=3,tag='hwakeye-mod-v'+installed)
     c(expect=7,tag='hwakeye-mod-v0.99.9')
     c('look',0,tag='hwakeye-mod-v1.1.0',flags='1.1.0 0 0')
     # Release qualification and the persistent journal use the same INT_MAX
@@ -267,16 +282,16 @@ def main():
             c(expect=4,tag=tag)  # no download, no staging, no player changes
     # Match the release tag, filename, and URL as a single identity. The old
     # unpublished channel must never be eligible, even for a newer number.
-    old_tag = 'fork-v1.0.1'
-    old_name = 'SF3-PC-Origin_fork-v1.0.1.zip'
-    new_name = 'SF3-PC-Origin-hwakeye-mod-v1.0.1.zip'
+    old_tag = 'fork-v'+target
+    old_name = 'SF3-PC-Origin_'+old_tag+'.zip'
+    new_name = 'SF3-PC-Origin-'+target_tag+'.zip'
     c(expect=4,tag=old_tag,asset_name=old_name)
     c(expect=4,tag=old_tag,asset_name=new_name)
     c(expect=4,asset_name=old_name)
-    c(expect=4,asset_name='SF3-PC-Origin_hwakeye-mod-v1.0.1.zip')
-    c(expect=4,asset_name='SF3-PC-Origin-hwakeye-mod-v1.0.2.zip')
+    c(expect=4,asset_name='SF3-PC-Origin_'+target_tag+'.zip')
+    c(expect=4,asset_name=f'SF3-PC-Origin-hwakeye-mod-v{later}.zip')
     c(expect=4,asset_name=new_name,download_tag=old_tag)
-    c(expect=4,asset_name=new_name,download_tag='hwakeye-mod-v1.0.2')
+    c(expect=4,asset_name=new_name,download_tag='hwakeye-mod-v'+later)
     c('no-release',5); c('no-release-with-body',4)
     c('check-cancel',6); c('check-fail',4)
     for fields in (lambda m:m.update(prerelease=True),lambda m:m.update(draft=True),
@@ -289,8 +304,8 @@ def main():
         c(expect=4,fields=fields)
     for raw in (
         lambda m:raw_json(m,lambda s:'['+s+']'),
-        lambda m:raw_json(m,lambda s:s[:-1]+', "tag_name":"hwakeye-mod-v1.0.1"}'),
-        lambda m:raw_json(m,lambda s:s[:-1]+', "tag_nam\\u0065":"hwakeye-mod-v1.0.1"}'),
+        lambda m:raw_json(m,lambda s:s[:-1]+', "tag_name":'+json.dumps(target_tag)+'}'),
+        lambda m:raw_json(m,lambda s:s[:-1]+', "tag_nam\\u0065":'+json.dumps(target_tag)+'}'),
         lambda m:raw_json(m,lambda s:s.replace('"size":','"size":1, "size":',1)),
         lambda m:raw_json(m,lambda s:s.replace('"body": null','"body": "\\ud800"')),
         lambda m:raw_json(m,lambda s:s+' garbage'),
@@ -298,7 +313,7 @@ def main():
         lambda m:b'x'*(4*1024*1024+1)):
         c(expect=4,raw=raw)
     for mutate in (
-        lambda a:a.update(name='SF3-PC-Origin_v1.0.1.zip'),
+        lambda a:a.update(name=f'SF3-PC-Origin_v{target}.zip'),
         lambda a:a.update(browser_download_url=a['browser_download_url'].replace('hwakeyeTW','Chienlin1014')),
         lambda a:a.update(browser_download_url=a['browser_download_url']+'?other'),
         lambda a:a.update(browser_download_url=a['browser_download_url'].replace('https://','http://')),
@@ -313,10 +328,10 @@ def main():
         lambda a:a.update(size=200*1024*1024+1),
         lambda a:a.update(size=True)):
         c(expect=4,mutate_asset=mutate)
-    c('look',0,fields=lambda m:m.update(body='## 更新內容\n- 測試 🚀\n<!-- sf3:reconvert 1.0.1 -->\n<!-- sf3:quicksaves 1.0.2 -->'),
-      flags='1.0.1 1 0')
-    c('look-ja',0,fields=lambda m:m.update(body='## 更新内容\n- テスト\n<!-- sf3:quicksaves 1.0.1 -->'),
-      flags='1.0.1 0 1')
+    c('look',0,fields=lambda m:m.update(body=f'## 更新內容\n- 測試 🚀\n<!-- sf3:reconvert {target} -->\n<!-- sf3:quicksaves {later} -->'),
+      flags=f'{target} 1 0')
+    c('look-ja',0,fields=lambda m:m.update(body=f'## 更新内容\n- テスト\n<!-- sf3:quicksaves {target} -->'),
+      flags=f'{target} 0 1')
     c(mutate_asset=lambda a:a.update(digest='sha256:'+'1'*64))
     for mode in ('cancel','cancel-unpacked','cancel-boundary','broken','half','swap-locked'):
         c(mode,retry=True)
@@ -332,7 +347,7 @@ def main():
         c(omit=(n,))
     c(symlink=True)
     print('PASS:',CASES,'isolated synthetic source, version, metadata, full inventory, digest, transfer, cancellation, retry, recovery and protected-path cases')
-    journal_cases(tool)
+    journal_cases(tool,previous,installed,target)
     if all(package): check_package(*(p.resolve(strict=True) for p in package))
 
 
