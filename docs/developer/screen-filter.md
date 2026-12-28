@@ -1,4 +1,4 @@
-# Full-screen filter integration (R1)
+# Full-screen filter integration
 
 The last stage filters the already-composed, opaque video from GPU VDP2 or the
 software framebuffer, before Direct2D host menu/OSD. It does not change video
@@ -60,39 +60,19 @@ D3D11 hardware device; `--warp --run` explicitly selects WARP. Neither mode
 launches a game, window, audio, or a visible desktop. Re-run only in an approved
 GPU slot. Temporary results under `build/` are excluded from the package.
 
-2026-12-28: actual hardware test exit 0, NVIDIA GeForce RTX 4080 SUPER, D3D11
-feature level 11.1. Tests use original numerical opaque 64x48 RGB patterns
-and constant fields, not game assets. Results:
+The test exercises the production objects with numerical RGB patterns, not game
+assets. Independently calculated legacy viewport/shader output is compared with
+the new route. Supported cases include 1.5×, 2×, noninteger scale and wide
+viewport, while 1×, downscale and >2× cases must exactly match the last legacy
+scaler. Additional checks cover constant colors, bounds, black bars, CRT row
+pitch, source-generation reuse, shared-resource alias rejection and fallback.
+This verifies processing but does not replace a real game/window test, driver
+compatibility, or visual/performance assessment in the intended environment.
 
-| Source -> active destination | Actual EASU / EASU+RCAS passes |Result|
-|---|---|---|
-|64x48 -> 64x48|0+0 / 0+0|exact last legacy Sharp/Smooth fallback|
-|64x48 -> 48x36|0+0 / 0+0|exact last legacy Sharp/Smooth fallback|
-|64x48 -> 96x72|1+0 / 1+1|distinct genuine filter output; exact final copy|
-|64x48 -> 128x96|1+0 / 1+1|distinct genuine filter output; exact final copy|
-|64x48 -> 89x67|1+0 / 1+1|nonmultiple-of-8 bounds + fractional legacy viewport|
-|64x48 -> 149x112|0+0 / 0+0|exact last legacy Sharp/Smooth fallback (>2x)|
-|64x36 -> 114x64|1+1|wide viewport, pillarbox, exact final copy|
-
-Independent pre-change display implementation in the test verifies exact
-legacy outputs (original product VS/PS). Each active viewport equals direct
-shared-service raw GPU output after the real production screen route. Active
-paths verify distinct EASU/RCAS output, constant color within one 8-bit value
-at edges, equivalent BGRX/RGBA inputs, black borders, a synthetic host overlay
-marker unchanged, source-generation invalidation and paused reuse after
-ClearState. CRT native24/source48/viewport96 measured red 80,80,70,56 repeating
-over four output rows; low-size fallback exactly Smooth; overlay unchanged.
-The shared service also rejects wrong source dimensions and feeding its own
-borrowed scratch back into itself, clears failed results, and supports a
-caller-owned intermediate 2x+2x cascade with opaque result.
-
-The independent C branch full native build (55/55) used the exact provisional
-`Config::screen_filter=0` field during local compilation only, and restored
-the original config bytes. Planner's separate UI branch supplies this field,
-its persisted setting and localized menus. Synthetic harness does not use
-that temporary declaration. Package creation and unchanged current
-`converter/update.complete` passed with 56 files, including the exact MIT
-notice in the existing managed file, and no test files. Build-only candidate
-not an approved shipping artifact. Actual game/window/host Direct2D UI,
-start-up and resize in the integrated executable, settings reload and other
-GPUs are separate acceptance; no FPS or visual quality promise.
+For an actual local game-window test, use a separate test installation with
+your own supported media and copies of any test state. Keep the player’s files
+out of the test tree. Observe the selected/effective mode, source and destination
+dimensions in the log, and the final F12 screenshot. Verify Auto detail bypass
+and manual detail activation, changing modes while the menu is paused, and
+both settings persistence and legacy scaler fallback. Do not include original
+game data or screenshots in the package.
