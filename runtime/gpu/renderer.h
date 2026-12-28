@@ -9,6 +9,7 @@
 #include "video.h"
 #include "vdp1.h"
 #include "letters.h"
+#include "material2d.h"
 
 struct VideoState {                             // all the picture of one field is made from
     std::vector<uint8_t> vram, cram;            // VDP2's
@@ -27,6 +28,8 @@ class Renderer {
 public:
     bool water = true;                          // ships' bottoms under the sea
     std::string font;                           // of the translation's letters, in UTF-8; empty: the pixel characters in VDP1's memory
+    int texture2d = 0;                         // 2D materials: Original, Scale2x, MMPX, EASU, EASU+RCAS
+    bool material_probe(const VideoState& s, const char* path); // opt-in headless material QA
     int texture = 0;                            // of 3D models: 0 dot by dot, 1 smooth, 2 redrawn finer
     bool bold = false;                          // all of them heavy, not only those the game wants so
     bool open(ID3D11Device* d, ID3D11DeviceContext* c);
@@ -37,6 +40,7 @@ public:
     bool read(Frame& f);                        // the picture back, for a file
 private:
     bool passes(Vdp1Stream& s, int scale, int side);
+    void clear_material_markers(int scale);
     template <class T> using Ptr = Microsoft::WRL::ComPtr<T>;
     bool buffer(Ptr<ID3D11Buffer>& b, Ptr<ID3D11ShaderResourceView>& v, uint32_t bytes, uint32_t stride);
     ID3D11Device* dev_ = nullptr;
@@ -47,6 +51,8 @@ private:
     Ptr<ID3D11Texture2D> fb_[2], fine_[2];      // fine: beside each dot, a letter's soft edge
     Ptr<ID3D11UnorderedAccessView> fb_u_[2], fine_u_[2];
     Letters letters_;
+    Material2dCache material2d_;
+    int material_mode_ = 0;
     uint32_t shapes_n_ = 0, tiles_n_ = 0;
     int fb_scale_ = 0;
     std::vector<std::vector<uint32_t>> bins_;

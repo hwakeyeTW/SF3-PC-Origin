@@ -400,7 +400,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint sunk = sv >> 16 & 255, parts = sv >> 24;                       // under water, by our own drawing: 1-255
     sv &= 0xFFFF;
     SpriteDot dot0 = sprite_dot(sv);
-    if (dot0.sp.direct) dot0.sp.rgb += uint3(parts & 7, parts >> 3 & 7, (parts >> 6) * 2);     // of a smooth texture
+    if (dot0.sp.direct) {
+        // Raw dot's rank, ratio, calc, window and shadow are never replaced.
+        if ((part & 0x1FF) == 0x100) dot0.sp.rgb = uint3(part >> 9 & 255, part >> 17 & 255, (part >> 25 & 127) * 2);
+        else dot0.sp.rgb += uint3(parts & 7, parts >> 3 & 7, (parts >> 6) * 2); // legacy smooth texture
+    }
     WS = dot0.flag && (R(0xE0) >> 4 & 1);
     W0 = in_window(0, at, hires); W1 = in_window(1, at, hires);
     bool no_sprites = covered(R(0xD4) >> 8 & 0xFF) || (hide >> 6 & 1);

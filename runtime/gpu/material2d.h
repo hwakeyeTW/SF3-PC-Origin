@@ -1,0 +1,41 @@
+// Bounded immutable material atlas. One atlas per Renderer; never stores game
+// file names, writes source VRAM, or depends on a persistent VRAM address.
+#pragma once
+#include "material2d_core.h"
+#include "fsr1_filter.h"
+#include <d3d11.h>
+#include <wrl/client.h>
+
+class Material2dCache {
+public:
+    struct Stats {
+        uint64_t hits=0, uploads=0, rejected=0, full=0, resets=0, failures=0;
+    };
+    void select(ID3D11Device*, ID3D11DeviceContext*, int mode, int scale);
+    void prepare(Vdp1Pass&);
+    ID3D11ShaderResourceView* view() const { return mode_?view_.Get():nullptr; }
+    Stats stats() const { return stats_; }
+    size_t key_bytes() const { return key_bytes_; }
+    size_t entries() const { return entries_.size(); }
+private:
+    template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
+    struct Entry { material2d::Key key; material2d::Rect rect; uint64_t hash=0; size_t charge=0; };
+    enum class Outcome { Ok, Unsupported, Full, Failed };
+    void clear();
+    Outcome bind(Vdp1Shape&, const std::vector<uint8_t>&);
+    bool store(const material2d::Key&, const material2d::Rect&, material2d::Pixels);
+    bool image(int,int,const uint32_t*,Ptr<ID3D11Texture2D>&,Ptr<ID3D11ShaderResourceView>&);
+    ID3D11Device* dev_=nullptr;
+    ID3D11DeviceContext* ctx_=nullptr;
+    Ptr<ID3D11Texture2D> atlas_;
+    Ptr<ID3D11ShaderResourceView> view_;
+    Fsr1Filter fsr_;
+    bool fsr_tried_=false;
+    int mode_=0, factor_=0;
+    // Shelf allocation is bounded. If a pass no longer fits and previous pass
+    // entries crowd the atlas, rebuild once BEFORE submitting any shape.
+    material2d::Shelf shelf_;
+    std::vector<Entry> entries_;
+    size_t key_bytes_=0;
+    Stats stats_;
+};

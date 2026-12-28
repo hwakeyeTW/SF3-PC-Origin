@@ -83,6 +83,8 @@ def main():
     # updater, while including the MIT notices for the linked FSR1 code.
     with open(OUT + 'licenses/SF3-PC-Origin.txt', 'ab') as notice, open('third_party/fidelityfx-fsr1/LICENSE.txt', 'rb') as fsr:
         notice.write(b'\n\n----- AMD FidelityFX FSR1 third-party notice -----\n\n' + fsr.read())
+    with open(OUT + 'licenses/SF3-PC-Origin.txt', 'ab') as notice, open('third_party/mmpx/LICENSE.txt', 'rb') as mmpx:
+        notice.write(b'\n\n----- MMPX third-party notice -----\n\n' + mmpx.read())
     copy('third_party/saturn-recomp/LICENSE', OUT + 'licenses/saturn-recomp.txt')
     copy('third_party/saturn-recomp/THIRD_PARTY.md', OUT + 'licenses/saturn-recomp-third-party.txt')
     m = 'third_party/saturn-recomp/runtime/third_party/musashi/'
