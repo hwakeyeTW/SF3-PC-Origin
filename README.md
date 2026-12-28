@@ -49,7 +49,7 @@
 
 人名在存檔裡一律是原版的日文編碼，兩種語言的存檔完全相同、可以互通；自己取的名字目前只能用取名畫面上的假名、英文與數字。
 「貼圖（3D 模型）」可選原版（預設）、平滑（點與點之間漸層）、智慧放大（順著圖樣的輪廓重畫，線條乾淨、顏色分明），只影響立體的模型、場景與特效，文字、選單、頭像與地圖上的人物不變（`runtime/gpu/vdp1.hlsl`，測試 `tests/textures.py`；無視窗時用 `--texture 0-2`）。
-「2D 素材濾鏡」與 3D 設定獨立，預設原版；可選 Scale2x、MMPX、EASU 或 EASU＋弱 RCAS，對支援的平面素材（如部分角色和頭像）重建顏色。文字、特殊混色或尚無法安全處理的素材仍維持原畫法，不是整張畫面都放大，也不保證所有素材都套用。
+「2D 素材濾鏡」與 3D 設定獨立，預設原版；可選 Scale2x、MMPX、EASU 或 EASU＋弱 RCAS，對支援的平面素材（如部分角色和頭像）重建顏色。文字、特殊混色或尚無法安全處理的素材仍維持原畫法，不是整張畫面都放大，也不保證所有素材都套用。內部解析度為原生 1 倍時沿用原畫法，2–3 倍使用 2 倍材質、4 倍以上使用 4 倍材質；在暫停選單修改後，遊戲下次繪製新畫面時生效。
 「全畫面後處理」可選清晰點陣、柔化（維持原設定）、CRT 掃描線、FSR1 EASU 或 FSR1＋弱 RCAS。FSR1 只在內部畫面可安全放大至視窗的倍率下啟用，沒有實際放大或倍率不適用時沿用原顯示方式；不會偷偷降低內部解析度。CRT 為掃描線效果，不是完整映像管模擬。遊戲內文字亦屬最終畫面，程式的原生選單不受此效果影響。材質及全畫面同時選銳化時，兩階段效果可能累積。
 「水面修正」預設開啟：原版的船底永遠畫在海面前，看起來像浮在空中；開啟後水面下的部分會沉入海水（`runtime/gpu/water.cpp`，以貼圖內容辨認）。
 存檔位置有兩個：主機記憶體（依部數約 5 到 9 份）與記憶卡匣（約 20 到 39 份），在教會「記録」時由遊戲詢問，檔案是 `saves/` 裡的 `SF3.bup` 與 `SF3-cart.bup`。
@@ -112,6 +112,8 @@
 | 原生 EXE 拒絕不支援的 `--coverage` | `python -B tests/test_coverage.py build/native/native.exe`；被測 EXE 應回傳 2，不建立或覆寫報告；測試通過時腳本回傳 0 |
 | 更新器選版、套用與保留玩家檔案 | 依 [update.py](tests/update.py) 檔頭編出 `build/update-tests-d/update_tool.exe`，再跑 `python -X utf8 tests/update.py build/update-tests-d/update_tool.exe`。以共用更新核心和合成資料測試，不連 GitHub、不發布版本；也可依檔頭附加的套件參數，核對實際完整 ZIP 能否由已安裝的更新器解開，這不等於真實線上升級。 |
 | 日文 UI 翻譯與格式 | `python -X utf8 tests/ui.py` |
+| 2D 素材濾鏡與解碼合成測試 | `python -B -X utf8 tests/material2d.py`（Windows x64、Visual Studio C++ 工具鏈；不需遊戲或 GPU） |
+| 全畫面濾鏡原生模組 | `python -B -X utf8 tests/screen_filter.py --run`（Windows、D3D11；使用合成資料，不開啟遊戲視窗） |
 | CPU 轉換結果 | `tests/run_cpu.bat`：產生隨機程式，對照轉換碼、內建與另一套直譯器。 |
 
 **批次匯入的 Launcher 測試**需要 Windows 與乾淨的玩家套件目錄（不是 ZIP），不需原盤。先使用 `python -X utf8 build.py native` 及 `python -X utf8 tools/package.py` 建置；不要使用擺有玩家資料的 `dist/SF3-PC-Origin`。以下命令在暫存副本操作真正的 Launcher，以合成 CUE 替代玩家資料，僅替換 SH-2 編譯回呼；它不是四片實盤轉換證明。
