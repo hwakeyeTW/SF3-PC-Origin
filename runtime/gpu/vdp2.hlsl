@@ -15,6 +15,7 @@ cbuffer Frame : register(b0) {
     int hide;                                   // a bit per layer not drawn, for finding faults
     int water;                                  // the water correction is on
     int side;                                   // dots of the sprite framebuffer before the picture's first
+    int indexed_material; int3 frame_pad;        // exact uniform palette context for current picture
 };
 #define LINE_WORDS 72
 static uint LN;                                 // the line whose registers count
@@ -404,6 +405,10 @@ void main(uint3 id : SV_DispatchThreadID) {
         // Raw dot's rank, ratio, calc, window and shadow are never replaced.
         if ((part & 0x1FF) == 0x100) dot0.sp.rgb = uint3(part >> 9 & 255, part >> 17 & 255, (part >> 25 & 127) * 2);
         else dot0.sp.rgb += uint3(parts & 7, parts >> 3 & 7, (parts >> 6) * 2); // legacy smooth texture
+    } else if (indexed_material && (part & 255) == 255 && dot0.sp.rank && !dot0.flag && !dot0.shade_self && !dot0.shade_below) {
+        // Palette-derived RGB is only an art colour, never a replacement
+        // source token or new priority/calc/window decision.
+        dot0.sp.rgb = uint3(part >> 8 & 255, part >> 16 & 255, part >> 24);
     }
     WS = dot0.flag && (R(0xE0) >> 4 & 1);
     W0 = in_window(0, at, hires); W1 = in_window(1, at, hires);
@@ -454,7 +459,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     ls[6].rank = 1; ls[6].rgb = back; ls[6].bit = 5; ls[6].direct = true; ls[6].ratio = R(0x10E) >> 8 & 31;
 
     float3 seen = (float3)mix_layers(ls, dot0, line_low, line_own, hires);
-    [branch] if (part & 255) {                  // a letter's soft edge: the picture without it shows through
+    [branch] if ((part & 255) && (part & 255) < 255) { // actual glyph coverage only; 255 is indexed material, even if invalid
         SpriteDot dot1 = sprite_dot(part >> 16);
         if (no_sprites) { dot1.sp.rank = 0; dot1.shade_below = false; }
         ls[0] = dot1.sp;

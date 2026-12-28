@@ -10,9 +10,10 @@ class Material2dCache {
 public:
     struct Stats {
         uint64_t hits=0, uploads=0, rejected=0, full=0, resets=0, failures=0;
+        uint64_t indexed_hits=0,indexed_uploads=0;
     };
     void select(ID3D11Device*, ID3D11DeviceContext*, int mode, int scale);
-    void prepare(Vdp1Pass&);
+    bool prepare(Vdp1Pass&,const material2d::PaletteContext&); // any indexed shape bound
     ID3D11ShaderResourceView* view() const { return mode_?view_.Get():nullptr; }
     Stats stats() const { return stats_; }
     size_t key_bytes() const { return key_bytes_; }
@@ -22,7 +23,7 @@ private:
     struct Entry { material2d::Key key; material2d::Rect rect; uint64_t hash=0; size_t charge=0; };
     enum class Outcome { Ok, Unsupported, Full, Failed };
     void clear();
-    Outcome bind(Vdp1Shape&, const std::vector<uint8_t>&);
+    Outcome bind(Vdp1Shape&, const std::vector<uint8_t>&, const material2d::PaletteContext&);
     bool store(const material2d::Key&, const material2d::Rect&, material2d::Pixels);
     bool image(int,int,const uint32_t*,Ptr<ID3D11Texture2D>&,Ptr<ID3D11ShaderResourceView>&);
     ID3D11Device* dev_=nullptr;
