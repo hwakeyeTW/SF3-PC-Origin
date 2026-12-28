@@ -10,6 +10,7 @@ SHADERS = [('runtime/gpu/vdp2.hlsl', 'vdp2_main', 'main', 'cs_5_0'), ('runtime/g
            ('runtime/gpu/vdp1.hlsl', 'vdp1_smooth', 'main', 'cs_5_0 /D TEXTURE'),
            ('runtime/gpu/display.hlsl', 'display_vs', 'vs', 'vs_5_0'), ('runtime/gpu/display.hlsl', 'display_ps', 'ps', 'ps_5_0'),
            ('runtime/gpu/display.hlsl', 'display_crt', 'ps_crt', 'ps_5_0'),
+           ('runtime/gpu/display.hlsl', 'display_external_copy', 'ps_external_copy', 'ps_5_0'),
            ('runtime/gpu/fsr1.hlsl', 'fsr1_easu', 'easu', 'cs_5_0'), ('runtime/gpu/fsr1.hlsl', 'fsr1_rcas', 'rcas', 'cs_5_0')]
 
 

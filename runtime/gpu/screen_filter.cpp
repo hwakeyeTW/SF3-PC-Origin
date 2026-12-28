@@ -1,4 +1,6 @@
 #include "screen_filter.h"
+#include "slang_adapter.h"
+#include "display_external_copy.h"
 #include "display_vs.h"
 #include "display_ps.h"
 #include "display_crt.h"
@@ -37,11 +39,12 @@ bool ScreenFilter::open(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
         FAILED(dev->CreateBuffer(&b,nullptr,&cb_))) return false;
     // Optional CRT must never prevent the original display from opening.
     if (FAILED(dev->CreatePixelShader(g_display_crt,sizeof g_display_crt,nullptr,&crt_))) crt_.Reset();
+    if (FAILED(dev->CreatePixelShader(g_display_external_copy,sizeof g_display_external_copy,nullptr,&external_))) external_.Reset();
     return true;
 }
 ScreenFilterResult ScreenFilter::draw(ID3D11RenderTargetView* rt,ID3D11ShaderResourceView* source,
                                      UINT sw,UINT sh,UINT native_rows,UINT w,UINT h,float across,
-                                     int mode,bool legacy_smooth) {
+                                     int mode,bool legacy_smooth,SlangAdapter* slang,uint64_t field) {
     ScreenFilterResult r{};
     r.requested=mode; r.legacy_smooth=legacy_smooth; r.source_w=sw; r.source_h=sh;
     if (!source || !rt || !sw || !sh || !w || !h || !ctx_ || !ps_) return r;
@@ -56,7 +59,18 @@ ScreenFilterResult ScreenFilter::draw(ID3D11RenderTargetView* rt,ID3D11ShaderRes
         // Reject removed or invalid screen effects, with the untouched scaler.
         r.reason=ScreenFilterResult::Unavailable;
     }
-    DisplayCB c{float(sw),float(sh),r.viewport.Width,r.viewport.Height,legacy_smooth?1:0,{int(native_rows),0,0}};
+    // External output covers the original integer sample extent, including clipped overscan.
+    // Copy by SV_Position, not UV, to avoid a second fractional resampling.
+    if (slang && !external_) {
+        const auto state=slang->status();
+        if (state.requested && state.phase!=SlangPhase::Failed) slang->unavailable("external display shader unavailable");
+    }
+    if (slang && external_) {
+        if (auto* effect=slang->render(source,sw,sh,r.target_w,r.target_h,field)) {
+            source=effect; shader=external_.Get();r.external=true;r.effective=0;r.reason=ScreenFilterResult::None;
+        }
+    }
+    DisplayCB c{float(sw),float(sh),r.viewport.Width,r.viewport.Height,legacy_smooth?1:0,{int(native_rows),int(r.viewport.TopLeftX),int(r.viewport.TopLeftY)}};
     ctx_->UpdateSubresource(cb_.Get(),0,nullptr,&c,0,0);
     ctx_->OMSetRenderTargets(1,&rt,nullptr);
     ctx_->RSSetViewports(1,&r.viewport);

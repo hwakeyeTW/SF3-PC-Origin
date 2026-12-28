@@ -19,7 +19,7 @@ def main():
     os.chdir(ROOT)
     out = Path('build/screen-filter-test')
     out.mkdir(parents=True, exist_ok=True)
-    objs = ['build/native/obj/host/fsr1_filter.obj', 'build/native/obj/host/screen_filter.obj']
+    objs = ['build/native/obj/host/fsr1_filter.obj', 'build/native/obj/host/screen_filter.obj', 'build/native/obj/host/slang_adapter.obj']
     subprocess.check_call([sys.executable, '-B', 'build.py', 'native', *objs])
     os.environ['VSLANG'] = '1033'
     cmd = ('call "%s" >nul 2>nul && cl /nologo /EHsc /std:c++20 /O2 /MT /Iruntime/gpu '
