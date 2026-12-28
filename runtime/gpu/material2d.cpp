@@ -14,6 +14,7 @@ void Material2dCache::select(ID3D11Device* dev,ID3D11DeviceContext* ctx,int mode
         dev_=dev;ctx_=ctx;mode_=-1;factor_=-1; // force atlas reinitialization even for same setting
     }
     if(mode_==mode && factor_==factor) return;
+    plane_.Reset();plane_view_.Reset();plane_pixels_.clear();plane_w_=plane_h_=0;
     if(mode_||mode)clear();
     mode_=mode;factor_=factor;
     if(!mode_) {
@@ -39,7 +40,7 @@ bool Material2dCache::image(int w,int h,const uint32_t* pixels,Ptr<ID3D11Texture
     return SUCCEEDED(dev_->CreateTexture2D(&d,pixels?&data:nullptr,&tex))&&
            SUCCEEDED(dev_->CreateShaderResourceView(tex.Get(),nullptr,&srv));
 }
-bool Material2dCache::store(const Key& k,const Rect& r,Pixels p) {
+bool Material2dCache::store(ID3D11Texture2D* target,const Key& k,const Rect& r,Pixels p) {
     int w=k.w(),h=k.h();
     if(k.algorithm<=2) {
         auto filter=k.algorithm==1?scale2x:mmpx;
@@ -47,7 +48,7 @@ bool Material2dCache::store(const Key& k,const Rect& r,Pixels p) {
         if(k.factor==4){p=filter(p,w,h);w*=2;h*=2;}
         if(p.size()!=size_t(r.w)*r.h||w!=r.w||h!=r.h)return false;
         D3D11_BOX dst{UINT(r.x),UINT(r.y),0,UINT(r.x+r.w),UINT(r.y+r.h),1};
-        ctx_->UpdateSubresource(atlas_.Get(),0,&dst,p.data(),UINT(w*4),0);
+        ctx_->UpdateSubresource(target,0,&dst,p.data(),UINT(w*4),0);
         return true;
     }
     if(!extend_opaque(p,w,h))return false;
@@ -67,8 +68,25 @@ bool Material2dCache::store(const Key& k,const Rect& r,Pixels p) {
         w*=2;h*=2;
     }
     if(w!=r.w||h!=r.h||!fsr_.texture())return false;
-    ctx_->CopySubresourceRegion(atlas_.Get(),0,UINT(r.x),UINT(r.y),0,fsr_.texture(),0,nullptr);
+    ctx_->CopySubresourceRegion(target,0,UINT(r.x),UINT(r.y),0,fsr_.texture(),0,nullptr);
     return true;
+}
+ID3D11ShaderResourceView* Material2dCache::foreground(const std::vector<uint32_t>& lines,const std::vector<uint8_t>& vram,
+                                                      const std::vector<uint8_t>& cram,int w,int h) {
+    if(!mode_||!material2d::foreground(lines,vram,cram,w,h,plane_next_))return nullptr;
+    if(plane_view_&&plane_w_==w&&plane_h_==h&&plane_pixels_==plane_next_){
+        ++stats_.foreground_hits;return plane_view_.Get();
+    }
+    if(!plane_view_||plane_w_!=w||plane_h_!=h){
+        plane_.Reset();plane_view_.Reset();
+        if(!image(w*factor_,h*factor_,nullptr,plane_,plane_view_)){++stats_.failures;return nullptr;}
+        plane_w_=w;plane_h_=h;
+    }
+    Key k;k.size=uint32_t(w)|(uint32_t(h)<<16);k.algorithm=mode_;k.factor=factor_;
+    if(!store(plane_.Get(),k,{0,0,w*factor_,h*factor_},plane_next_)){
+        plane_pixels_.clear();++stats_.failures;return nullptr;
+    }
+    plane_pixels_.swap(plane_next_);++stats_.foreground_uploads;return plane_view_.Get();
 }
 Material2dCache::Outcome Material2dCache::bind(Vdp1Shape& s,const std::vector<uint8_t>& vram,const PaletteContext& palette) {
     Key k;
@@ -90,7 +108,7 @@ Material2dCache::Outcome Material2dCache::bind(Vdp1Shape& s,const std::vector<ui
        !next.reserve(k.w()*factor_,k.h()*factor_,r))return Outcome::Full;
     Pixels pixels;
     if(!decode(k,pixels))return Outcome::Unsupported;
-    if(!store(k,r,std::move(pixels)))return Outcome::Failed;
+    if(!store(atlas_.Get(),k,r,std::move(pixels)))return Outcome::Failed;
     tag(r);if(k.palette.valid)++stats_.indexed_uploads;
     entries_.push_back({std::move(k),r,digest,charge});
     shelf_=next;key_bytes_+=charge;++stats_.uploads;return Outcome::Ok;

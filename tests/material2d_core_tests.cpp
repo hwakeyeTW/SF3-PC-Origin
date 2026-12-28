@@ -117,5 +117,30 @@ int main() {
     test(a.x==0&&b.x==kAtlas/2&&a.y==b.y&&sh.reserve(kAtlas,kAtlas/2,c)&&c.y==kAtlas/2);
     auto saved=sh;test(!sh.reserve(1,1,c)&&sh.x==saved.x&&sh.y==saved.y&&sh.row==saved.row);
     test(!sh.reserve(kAtlas+1,16,c));sh={};test(sh.reserve(64,64,c)&&c.x==0&&c.y==0);
+    // Ordinary NBG0 across two tiles: compare decoded pixels, alpha, palette, page and flips.
+    std::fill(regs.begin(),regs.end(),0);std::fill(v.begin(),v.end(),0);std::fill(cram.begin(),cram.end(),0);
+    setreg(0,0x8010);setreg(0x0e,0x1000);setreg(0x20,1);setreg(0x28,0x10);setreg(0x30,0x8000);
+    setreg(0x40,2);setreg(0x78,1);setreg(0x7c,1);setreg(0xe4,4);
+    write(0x4000,2);write(0x4002,4);v[64+6]=1;v[64+7]=2;v[128]=2;v[129]=1;
+    setpal(2050,0x801f);setpal(2052,0x83e0);
+    auto fg=[&](){return foreground(regs,v,cram,16,8,p);};
+    test(fg()&&p.size()==128&&p[5]==0&&p[6]==red&&p[7]==green&&p[8]==green&&p[9]==red&&p[10]==0);
+    setpal(2052,0xfc00);test(fg()&&p[7]==blue&&p[8]==blue);
+    write(0x4000,0x0402);test(fg()&&p[0]==blue&&p[1]==red);
+    write(0x4000,0x0802);test(fg()&&p[112+7]==blue);
+    write(0x4000,0x0c02);test(fg()&&p[112]==blue);
+    setreg(0x30,0xc000);write(0x4000,2);test(fg()&&p[7]==blue);
+    for(const auto& [reg,initial,invalid]:std::vector<std::array<int,3>>{
+        {0,0x8010,0x8050},{0xe,0x1000,0x2000},{0x20,1,0x101},{0x20,1,0x21},{0x22,0,1},
+        {0x28,0x10,0x12},{0x28,0x10,0x11},{0x30,0xc000,0},{0x70,0,1},{0x76,0,0x100},
+        {0x78,1,2},{0x9a,0,1},{0xea,0,1},{0xee,0,2}}){
+        setreg(reg,invalid);test(!fg());setreg(reg,initial);
+    }
+    set_line(7,0xe4,0);test(!fg());set_line(7,0xe4,4);test(fg());
+    // Priority/window/color offset stay in normal composition and are NOT source colour.
+    set_line(7,0xd0,0xc);set_line(7,0xf8,5);set_line(7,0x110,1);test(fg());
+    std::fill(v.begin()+64,v.begin()+192,1);test(!fg()); // opaque plane
+    std::fill(v.begin()+64,v.begin()+192,0);test(!fg()); // empty plane
+
     std::printf("Material 2D core checks PASS %d\n",checks);
 }

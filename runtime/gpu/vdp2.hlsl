@@ -6,6 +6,7 @@ ByteAddressBuffer cram : register(t1);
 StructuredBuffer<uint> line_regs : register(t2);// the registers as they were on each line: 72 words of 32 bits a line
 Texture2D<uint> fine : register(t4);            // where VDP1 drew a letter's soft edge (vdp1.hlsl)
 Texture2D<uint> sprite : register(t3);          // VDP1's framebuffer: a 16-bit dot | its depth under water << 16 | parts of its colour << 24
+Texture2D<float4> foreground_art : register(t5); // optional isolated NBG0 colours, never rank or geometry
 RWTexture2D<unorm float4> picture : register(u0);
 cbuffer Frame : register(b0) {
     int scale;                                  // output pixels to a dot, across and down
@@ -15,7 +16,7 @@ cbuffer Frame : register(b0) {
     int hide;                                   // a bit per layer not drawn, for finding faults
     int water;                                  // the water correction is on
     int side;                                   // dots of the sprite framebuffer before the picture's first
-    int indexed_material; int3 frame_pad;        // exact uniform palette context for current picture
+    int indexed_material; int foreground_factor; int2 frame_pad;        // exact uniform palette context for current picture
 };
 #define LINE_WORDS 72
 static uint LN;                                 // the line whose registers count
@@ -451,7 +452,15 @@ void main(uint3 id : SV_DispatchThreadID) {
             if (show && r1) { if (!turns[1].clear) s = rbg(1, true, turns[1].at); }
             else if (show) s = nbg(k, at);
         }
-        [branch] if (s.show) { l = scroll_layer(k, fetch(s), k == 4 ? 6 : 5 - k); l.direct = s.format >= 3; }
+        [branch] if (s.show) {
+            Dot d = fetch(s);
+            // Original coverage, masking, palette special bits, priority, shadow and CC remain authoritative.
+            [branch] if (k == 0 && foreground_factor != 0 && inside && d.on) {
+                float4 art = foreground_art.Load(int3(int2(floor(at * foreground_factor + 1.0 / 256)), 0));
+                if (art.a > 0.5) d.rgb = (uint3)(saturate(art.rgb) * 255.0 + 0.5);
+            }
+            l = scroll_layer(k, d, k == 4 ? 6 : 5 - k); l.direct = s.format >= 3;
+        }
         ls[k == 4 ? 1 : 2 + k] = l;
     }
     if (water && sunk && ls[1].rank) ls[0].rgb = (uint3)lerp((float3)ls[0].rgb, (float3)ls[1].rgb, 0.3 + 0.52 * sunk / 255.0);     // the sea is the rotation screen
