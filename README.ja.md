@@ -89,6 +89,7 @@
 - `converter/`：変換プログラム　`runtime/`：実行部分（core：中心部、host：ウィンドウ・入力・音声、gpu：描画、native：最初の画面・更新・記録）
 - メニューなどの日本語は `runtime/host/ui_ja.inc` にあります。中国語の文と日本語の文を並べた表で、`python -X utf8 tests/ui.py` で抜けや書式の違いを確かめられます。
 - 2D 素材とデコーダーの合成テスト：`python -B -X utf8 tests/material2d.py`（Windows x64、Visual Studio C++、ゲームや GPU 不要）。
+- 2D 素材マーカー、パレット変化、GPU リソースのテスト：`python -B -X utf8 tests/material2d_renderer_tests.py`（Windows、D3D11、合成データのみ）。
 - 画面全体フィルターの D3D11 テスト：`python -B -X utf8 tests/screen_filter.py --run`（Windows、合成データのみ、ゲーム画面は起動しません）。
 - 日本語の誤りや不自然な表現は、[Issues](https://github.com/Chienlin1014/SF3-PC-Origin/issues) でお知らせください。日本語で構いません。
 

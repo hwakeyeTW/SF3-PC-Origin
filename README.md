@@ -113,6 +113,7 @@
 | 更新器選版、套用與保留玩家檔案 | 依 [update.py](tests/update.py) 檔頭編出 `build/update-tests-d/update_tool.exe`，再跑 `python -X utf8 tests/update.py build/update-tests-d/update_tool.exe`。以共用更新核心和合成資料測試，不連 GitHub、不發布版本；也可依檔頭附加的套件參數，核對實際完整 ZIP 能否由已安裝的更新器解開，這不等於真實線上升級。 |
 | 日文 UI 翻譯與格式 | `python -X utf8 tests/ui.py` |
 | 2D 素材濾鏡與解碼合成測試 | `python -B -X utf8 tests/material2d.py`（Windows x64、Visual Studio C++ 工具鏈；不需遊戲或 GPU） |
+| 2D 材質標記、色盤變動與 GPU 資源生命週期 | `python -B -X utf8 tests/material2d_renderer_tests.py`（Windows、D3D11；合成資料，不需遊戲） |
 | 全畫面濾鏡原生模組 | `python -B -X utf8 tests/screen_filter.py --run`（Windows、D3D11；使用合成資料，不開啟遊戲視窗） |
 | CPU 轉換結果 | `tests/run_cpu.bat`：產生隨機程式，對照轉換碼、內建與另一套直譯器。 |
 
