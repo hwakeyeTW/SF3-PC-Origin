@@ -76,6 +76,47 @@ bool make_key(const Vdp1Shape& s,const std::vector<uint8_t>& vram,int algorithm,
 static uint32_t rgb(uint16_t c) {
     return 0xff000000u | ((c&31)<<3) | ((c>>5&31)<<11) | ((c>>10&31)<<19);
 }
+bool foreground(const std::vector<uint32_t>& lines,const std::vector<uint8_t>& vram,
+                const std::vector<uint8_t>& cram,int w,int h,Pixels& out) {
+    if(w<=0||w>352||h<=0||h>256||vram.size()!=0x80000||cram.size()!=4096||
+       lines.size()<size_t(h)*72)return false;
+    auto R=[&](int y,unsigned o){unsigned v=lines[size_t(y)*72+(o>>2)];return (o&2?v:v>>16)&65535;};
+    // These masks describe only source geometry, colour lookup and native resolution.
+    // Windows, priority and mix remain the compositor's raw-dot decisions.
+    struct Reg { unsigned o,mask; };
+    constexpr Reg regs[]={{0,0x80c7},{0xe,0x3000},{0x20,0x121},{0x22,1},{0x28,0x7f},
+        {0x30,0xffff},{0x3a,3},{0x3c,7},{0x40,63},{0x70,0x7ff},{0x72,0xff00},
+        {0x74,0x7ff},{0x76,0xff00},{0x78,7},{0x7a,0xff00},{0x7c,7},{0x7e,0xff00},
+        {0x9a,15},{0xe4,7},{0xea,3},{0xee,3}};
+    const auto v=[&](unsigned o){return R(0,o);};
+    if(!(v(0)&0x8000)||(v(0)&0xc6)||(v(0xe)&0x2000)||(v(0x20)&0x121)!=1||
+       (v(0x22)&1)||(v(0x28)&0x7f)!=0x10||!(v(0x30)&0x8000)||(v(0x9a)&15)||
+       ((v(0x70)|v(0x74))&0x7ff)||((v(0x72)|v(0x76)|v(0x7a)|v(0x7e))&0xff00)||
+       (v(0x78)&7)!=1||(v(0x7c)&7)!=1||((v(0xea)|v(0xee))&3))return false;
+    for(auto r:regs){unsigned a=v(r.o)&r.mask;
+        for(int y=1;y<h;++y)if((R(y,r.o)&r.mask)!=a)return false;}
+    const unsigned pnc=v(0x30),sup=pnc&31,ram=(v(0xe)>>12)&3;
+    const bool wide=(pnc&0x4000)!=0;
+    // Stationary unit mapping, native area fits in the first 512x512 map page.
+    const unsigned page=(((v(0x3c)&7)<<6 | (v(0x40)&63))&~(v(0x3a)&3))*8192;
+    unsigned pal[2048];for(unsigned i=0;i<2048;++i){
+        unsigned n=(i&1023)+(ram==1?(i&1024):0),v=cram[n*2]<<8|cram[n*2+1];pal[i]=rgb(v);}
+    const unsigned offset=(v(0xe4)&7)<<8;unsigned filled=0;out.resize(size_t(w)*h);
+    for(int y=0;y<h;++y)for(int bx=0;bx<w;bx+=8){
+        unsigned a=(page+unsigned(((y>>3)*64+(bx>>3))*2))&0x7fffe;
+        unsigned n=vram[a]<<8|vram[a+1];
+        unsigned base=(wide?((sup&28)<<10)|(n&0xfff):(sup<<10)|(n&0x3ff))*32;
+        base+=unsigned(!wide&&(n&0x800)?7-(y&7):y&7)*8;
+        unsigned bank=offset+((n>>12&7)<<8);
+        for(int j=0;j<8 && bx+j<w;++j) {
+            unsigned ix=vram[(base+unsigned(!wide&&(n&0x400)?7-j:j))&0x7ffff];
+            out[size_t(y)*w+bx+j]=ix?pal[(bank+ix)&2047]:0;
+            filled+=ix!=0;
+        }
+    }
+    // Do not apply this foreground route to an opaque normal background or a blank plane.
+    return filled && filled<out.size();
+}
 bool indexed_color(const PaletteContext& c,uint16_t token,IndexedColor& result) {
     if(!c.valid||c.cram.size()!=4096)return false;
     const unsigned mode=c.regs[1]>>12&3,spctl=c.regs[2],type=spctl&15;

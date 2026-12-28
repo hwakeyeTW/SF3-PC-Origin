@@ -44,6 +44,10 @@ uint64_t hash(const Key&);
 bool eligible(const Vdp1Shape&, int scale);
 bool make_key(const Vdp1Shape&, const std::vector<uint8_t>& vram, int mode, int factor, Key&, const PaletteContext* palette=nullptr);
 bool decode(const Key&, Pixels&); // all drawn texels must resolve to a supported colour
+// One ordinary NBG0 plane, decoded at native resolution across map-cell boundaries.
+// Returns only a stable, transparent 8bpp tiled foreground; never final composited colour.
+bool foreground(const std::vector<uint32_t>& lines,const std::vector<uint8_t>& vram,
+                const std::vector<uint8_t>& cram,int width,int height,Pixels& out);
 Pixels scale2x(const Pixels&, int w, int h);
 Pixels mmpx(const Pixels&, int w, int h);
 bool extend_opaque(Pixels&, int w, int h); // colour only, original mask never changed

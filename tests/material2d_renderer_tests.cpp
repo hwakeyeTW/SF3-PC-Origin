@@ -133,5 +133,29 @@ int main(int argc,char** argv) {
     ComPtr<ID3D11Device> d2;ComPtr<ID3D11DeviceContext> c2;
     check(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&fl,1,D3D11_SDK_VERSION,&d2,nullptr,&c2)));
     cache.select(d2.Get(),c2.Get(),1,2);p=art();check(cache.prepare(p,pc)&&cache.view()&&cache.entries()==2);
+    // Real D3D compositor and one-entry foreground cache. The test image crosses an 8x8 cell edge.
+    auto fg=state();fg.vdp1.passes.clear();fg.vdp1.passes.push_back(fill());fg.width=16;fg.height=8;
+    set_reg(fg,0x20,1);set_reg(fg,0x28,0x10);set_reg(fg,0x30,0xc000);set_reg(fg,0x40,2);
+    set_reg(fg,0x78,1);set_reg(fg,0x7c,1);set_reg(fg,0xf8,4);
+    fg.vram[0x4001]=2;fg.vram[0x4003]=4;
+    for(int y=1;y<7;y++)for(int x=2;x<14;x++)
+        fg.vram[(x<8?64:128)+y*8+(x&7)]=x==y+3?2:x<=y+3?1:3;
+    // The back colour is otherwise the top map word (both zero here).
+    auto frame=[&](Renderer& rr,VideoState& s,int hide=0){
+        Frame f;check(rr.draw(s,4,0,0,hide));check(rr.read(f));return f.px;};
+    Renderer fr,fo;check(fr.open(d.Get(),c.Get())&&fo.open(d.Get(),c.Get()));
+    auto nearfg=frame(fo,fg);
+    for(int mode=1;mode<=4;mode++){
+        fr.texture2d=mode;auto image=frame(fr,fg);
+        check(image!=nearfg&&frame(fr,fg)==image); // repeat, same content
+        for(int y=0;y<32;y++)for(int x=0;x<64;x++)if(y/4<1||y/4>6||x/4<2||x/4>13)
+            check(image[y*64+x]==nearfg[y*64+x]); // transparent neighbour never paints
+        check(frame(fr,fg,1)==frame(fo,fg,1)); // disappearance never changes another layer
+    }
+    auto before=frame(fr,fg);palette(fg,1,0xffff);check(frame(fr,fg)!=before); // palette animation
+    fg.vram[64+2*8+3]=3;auto newer=frame(fr,fg);fg.vram[64+2*8+3]=1;check(frame(fr,fg)!=newer);
+    set_reg(fg,7,0x70,1);check(frame(fr,fg)==frame(fo,fg)); // non-uniform source: no stale active image
+    set_reg(fg,7,0x70,0);fr.texture2d=0;check(frame(fr,fg)==frame(fo,fg)); // selected Original
+
     std::printf("Synthetic renderer/lifecycle checks PASS %d\n",checks);
 }

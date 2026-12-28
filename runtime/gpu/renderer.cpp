@@ -10,7 +10,7 @@
 #include "vdp1_smooth.h"
 #define HR(x) do { HRESULT hr_ = (x); if (FAILED(hr_)) { std::fprintf(stderr, "renderer: %s -> %08lX\n", #x, (unsigned long)hr_); return false; } } while (0)
 
-struct FrameCB { int scale, fb_scale, width, height, left, hide, water, side, indexed_material, pad[3]; };
+struct FrameCB { int scale, fb_scale, width, height, left, hide, water, side, indexed_material, foreground_factor, pad[2]; };
 
 bool Renderer::buffer(Ptr<ID3D11Buffer>& b, Ptr<ID3D11ShaderResourceView>& v, uint32_t bytes, uint32_t stride) {
     D3D11_BUFFER_DESC d{bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0,
@@ -220,17 +220,18 @@ bool Renderer::draw(VideoState& s, int scale, int left, int right, int hide) {
     ctx_->UpdateSubresource(cram_.Get(), 0, nullptr, s.cram.data(), 0, 0);
     ctx_->UpdateSubresource(regs_.Get(), 0, nullptr, s.regs.data(), 0, 0);
     if (!s.own_sprites) ctx_->UpdateSubresource(sprite_.Get(), 0, nullptr, s.sprite.data(), (UINT)s.sprite_w * 2, 0);
-    FrameCB c{scale, s.own_sprites ? scale : 1, s.width, s.height, left, hide, water, s.own_sprites ? kSide : 0, palette_context_.valid?1:0,{}};
+    auto* foreground=(hide&1)?nullptr:material2d_.foreground(s.regs,s.vram,s.cram,s.width,s.height);
+    FrameCB c{scale, s.own_sprites ? scale : 1, s.width, s.height, left, hide, water, s.own_sprites ? kSide : 0, palette_context_.valid?1:0,foreground?(scale>=4?4:2):0,{}};
     ctx_->UpdateSubresource(cb_.Get(), 0, nullptr, &c, 0, 0);
-    ID3D11ShaderResourceView* v[5] = {vram_v_.Get(), cram_v_.Get(), regs_v_.Get(), s.own_sprites ? fb_v_[s.shown].Get() : sprite_v_.Get(), s.own_sprites ? fine_v_[s.shown].Get() : nullptr};
+    ID3D11ShaderResourceView* v[6] = {vram_v_.Get(), cram_v_.Get(), regs_v_.Get(), s.own_sprites ? fb_v_[s.shown].Get() : sprite_v_.Get(), s.own_sprites ? fine_v_[s.shown].Get() : nullptr,foreground};
     ctx_->CSSetShader(vdp2_.Get(), nullptr, 0);
-    ctx_->CSSetShaderResources(0, 5, v);
+    ctx_->CSSetShaderResources(0, 6, v);
     ctx_->CSSetUnorderedAccessViews(0, 1, out_uav_.GetAddressOf(), nullptr);
     ctx_->CSSetConstantBuffers(0, 1, cb_.GetAddressOf());
     ctx_->Dispatch((UINT)(w + 7) / 8, (UINT)(h + 7) / 8, 1);
-    ID3D11ShaderResourceView* nv[5] = {};
+    ID3D11ShaderResourceView* nv[6] = {};
     ID3D11UnorderedAccessView* nu = nullptr;
-    ctx_->CSSetShaderResources(0, 5, nv);
+    ctx_->CSSetShaderResources(0, 6, nv);
     ctx_->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
     return true;
 }
@@ -245,6 +246,7 @@ bool Renderer::material_probe(const VideoState& s,const char* path) {
             (unsigned long long)count.failures,material2d_.entries(),material2d_.key_bytes());
         std::fprintf(f,"indexed_context=%d\nindexed_hits=%llu\nindexed_uploads=%llu\nindexed_clears=%llu\n",
             int(palette_context_.valid),(unsigned long long)count.indexed_hits,(unsigned long long)count.indexed_uploads,(unsigned long long)indexed_clears_);
+        std::fprintf(f,"foreground_hits=%llu\nforeground_uploads=%llu\n",(unsigned long long)count.foreground_hits,(unsigned long long)count.foreground_uploads);
         if(std::fclose(f)!=0)return false;
     } else return false;
     if(!s.own_sprites)return true;
