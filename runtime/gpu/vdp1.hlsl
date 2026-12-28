@@ -19,7 +19,7 @@ StructuredBuffer<uint> tiles : register(t2);    // a tile's first and last + 1 p
 Texture2D<float4> material_atlas : register(t4); // bounded per-material RGBA8 atlas
 Texture2D<float> letters : register(t3);        // letters of a font of the computer at the output's resolution
 RWTexture2D<uint> fb : register(u0);
-RWTexture2D<uint> fine : register(u1);          // glyph low8 coverage+under; material bit8 with low8 zero, packed RGB23 in bits9..31
+RWTexture2D<uint> fine : register(u1);          // glyph coverage 1..254; direct bit8/low8 zero RGB23; indexed low8=255 RGB24
 cbuffer PassInfo : register(b0) { int scale; int left; int tiles_across; int side; int reset_material; int3 pad; }     // left: dots of the framebuffer before dot 0; side: how far a clip at the picture's edge moves out;
 #define TILE 8
 
@@ -63,12 +63,14 @@ bool texel(Shape s, uint x, uint y, out uint col) {
 // Cache output may select a different colour but never a different raw pixel
 // or coverage. The VDP2 compositor is the final direct-colour authority.
 uint material_sample(Shape s, float2 at, uint col) {
-    if (!(col & 0x8000)) return 0;
+    bool indexed = s.sink.w > 0.5;
+    if (!indexed && !(col & 0x8000)) return 0;
     int factor = (int)s.sink.z;
     int2 size = int2(s.size & 0xFFFF, s.size >> 16);
     int2 texel_at = clamp((int2)floor(at * factor + 1.0 / 2048), 0, size * factor - 1);
     uint4 c = (uint4)(saturate(material_atlas.Load(int3((int2)s.sink.xy + texel_at, 0))) * 255.0 + 0.5);
     if (c.a < 128) return 0;                  // no transparent replacement of a drawn centre
+    if (indexed) return 255 | (c.r << 8) | (c.g << 16) | (c.b << 24); // 255 is never glyph coverage
     c.b &= 254;                               // 8+8+7 colour bits alongside the exclusive marker
     uint3 original = uint3(col & 31, col >> 5 & 31, col >> 10 & 31) << 3;
     if (all(original == c.rgb)) return 0;
@@ -272,7 +274,7 @@ void ink(uint col, float much, inout uint now, inout uint part) {
 void main(uint3 id : SV_DispatchThreadID) {
     if (reset_material) {
         uint mark = fine[id.xy];
-        if ((mark & 0x1FF) == 0x100) fine[id.xy] = 0;
+        if ((mark & 255) == 255 || (reset_material == 1 && (mark & 0x1FF) == 0x100)) fine[id.xy] = 0;
         return;
     }
     float2 p = ((float2)id.xy + 0.5) / scale - float2(left, 0);     // in dots; dot n is n to n + 1

@@ -9,12 +9,31 @@
 #include <cassert>
 
 namespace material2d {
+static constexpr std::array<uint16_t,14> palette_regs={0x00,0x0E,0xE0,0xE2,0xE6,0xEC,0xF0,0xF2,0xF4,0xF6,0x100,0x102,0x104,0x106};
+PaletteContext palette_context(const std::vector<uint32_t>& lines,const std::vector<uint8_t>& cram,int height,bool enabled) {
+    PaletteContext c;
+    if(!enabled||height<1||height>512||cram.size()!=4096||lines.size()<72)return {};
+    auto R=[&](int y,uint16_t off){uint32_t v=lines[size_t(y)*72+(off>>2)];return uint16_t((off&2)?v:v>>16);};
+    int per_line=(R(0,0)>>6&3)==3?2:1;
+    const int n=(height+per_line-1)/per_line;
+    if(n>256||lines.size()<size_t(n)*72)return {};
+    for(size_t i=0;i<palette_regs.size();++i){
+        uint16_t off=palette_regs[i],v=R(0,off);
+        c.regs[i]=v;
+        for(int y=1;y<n;++y)if(R(y,off)!=v)return {};
+    }
+    // This narrow sprite-bank route is for RGB555 C-RAM modes 0 and 1.
+    if((c.regs[1]>>12&3)>=2)return {};
+    c.cram=cram;c.valid=true;return c;
+}
 uint64_t hash(const Key& k) {
     uint64_t h = 14695981039346656037ull;
     auto byte=[&](uint8_t b){h=(h^b)*1099511628211ull;};
     for(uint32_t v:{k.size,k.mode,k.bank,k.algorithm,k.factor}) for(int i=0;i<4;++i) byte(uint8_t(v>>(i*8)));
     for(auto b:k.raw) byte(b);
     for(auto b:k.lut) byte(b);
+    byte(uint8_t(k.palette.valid));
+    if(k.palette.valid){for(auto v:k.palette.regs){byte(uint8_t(v));byte(uint8_t(v>>8));}for(auto b:k.palette.cram)byte(b);}
     return h;
 }
 bool eligible(const Vdp1Shape& s, int scale) {
@@ -25,11 +44,12 @@ bool eligible(const Vdp1Shape& s, int scale) {
     // Exclude water, translated glyph, legacy 3D, MSB-only, HSS, mesh,
     // VDP1 mix and Gouraud. Unknown semantic UI art is not a separate class.
     if(s.mode&((1u<<23)|(1u<<26)|(3u<<27)|0x9107u)) return false;
-    // A banked token lacking MSB can never be a direct sprite dot.
-    if(format!=1 && format!=5 && !(s.colour&0x8000)) return false;
+    // Format4 may use the explicitly validated indexed sprite-bank route.
+    // Other banked formats are still direct-only in this release.
+    if(format!=1 && format!=4 && format!=5 && !(s.colour&0x8000)) return false;
     return true;
 }
-bool make_key(const Vdp1Shape& s,const std::vector<uint8_t>& vram,int algorithm,int factor,Key& k) {
+bool make_key(const Vdp1Shape& s,const std::vector<uint8_t>& vram,int algorithm,int factor,Key& k,const PaletteContext* palette) {
     if(!eligible(s,factor) || vram.size()!=0x80000 || algorithm<1 || algorithm>4 || (factor!=2&&factor!=4)) return false;
     unsigned w=s.size&0xFFFF,h=s.size>>16,format=s.mode>>3&7;
     if(w>504||h>255||w*factor>kAtlas||h*factor>kAtlas) return false;
@@ -44,11 +64,40 @@ bool make_key(const Vdp1Shape& s,const std::vector<uint8_t>& vram,int algorithm,
     } else if(format==0) k.bank=s.colour&0xFFF0;
     else if(format==2) k.bank=s.colour&0xFFC0;
     else if(format==3) k.bank=s.colour&0xFF80;
-    else if(format==4) k.bank=s.colour&0xFF00;
+    else if(format==4) {
+        k.bank=s.colour&0xFF00;
+        if(!(k.bank&0x8000)) {
+            if(!palette||!palette->valid)return false;
+            k.palette=*palette;
+        }
+    }
     return true;
 }
 static uint32_t rgb(uint16_t c) {
     return 0xff000000u | ((c&31)<<3) | ((c>>5&31)<<11) | ((c>>10&31)<<19);
+}
+bool indexed_color(const PaletteContext& c,uint16_t token,IndexedColor& result) {
+    if(!c.valid||c.cram.size()!=4096)return false;
+    const unsigned mode=c.regs[1]>>12&3,spctl=c.regs[2],type=spctl&15;
+    if(mode>=2||((spctl>>5&1)&&(token&0x8000)&&type<8))return false; // direct is not indexed
+    static constexpr int pri_at[16]={14,13,14,13,13,12,12,12,7,7,6,0,7,7,6,0};
+    static constexpr int pri_n [16]={2,3,1,2,2,3,3,3,1,1,2,0,1,1,2,0};
+    static constexpr int cc_at [16]={11,11,11,11,10,11,10,9,0,6,0,6,0,6,0,6};
+    static constexpr int cc_n  [16]={3,2,3,2,3,1,2,3,0,1,0,2,0,1,0,2};
+    static constexpr int dc_n  [16]={11,11,11,11,10,11,10,9,7,6,6,6,8,8,8,8};
+    auto mask=[](int n){return (1u<<n)-1;};
+    unsigned dc=token&mask(dc_n[type]),pi=token>>pri_at[type]&mask(pri_n[type]),ci=token>>cc_at[type]&mask(cc_n[type]);
+    bool flag=type>=2&&type<8&&(token&0x8000);
+    unsigned pri=c.regs[6+(pi>>1)]>>((pi&1)*8)&7;
+    if(!dc||dc==mask(dc_n[type])-1||flag||!pri)return false;
+    unsigned ix=((c.regs[4]>>4&7)<<8)+dc;
+    unsigned at=(ix&0x3ff)*2+(mode==1?(ix&0x400)*2:0);
+    uint16_t pal=uint16_t(c.cram[at]<<8|c.cram[at+1]);
+    unsigned cn=spctl>>8&7,cs=spctl>>12&3;
+    bool calc=(c.regs[5]>>6&1)&&(cs==0?pri<=cn:cs==1?pri==cn:cs==2?pri>=cn:bool(pal>>15));
+    unsigned ratio=c.regs[10+(ci>>1)]>>((ci&1)*8)&31;
+    result={rgb(pal),uint8_t(pri),uint8_t(ratio),calc};
+    return true;
 }
 bool decode(const Key& k,Pixels& out) {
     unsigned w=k.w(),h=k.h(),fmt=k.mode>>3&7;
@@ -59,6 +108,8 @@ bool decode(const Key& k,Pixels& out) {
     bool flipx=k.mode>>20&1,flipy=k.mode>>21&1,spd=k.mode>>6&1,ecd=k.mode>>7&1,ends=k.mode>>22&1;
     unsigned stop=fmt<2?15:fmt<5?255:0x7fff;
     bool any=false;
+    IndexedColor first;
+    if(k.palette.valid && (fmt!=4 || (k.bank&0x8000))) return false;
     for(unsigned y=0;y<h;++y) {
         unsigned sy=flipy?h-1-y:y, seen=0;
         for(unsigned x=0;x<w;++x) {
@@ -75,9 +126,21 @@ bool decode(const Key& k,Pixels& out) {
                 case 3:c=uint16_t(k.bank|(v&127));break;
                 case 4:c=uint16_t(k.bank|v);break;
             }
-            // Never treat a VDP2 palette index/priority token as RGB.
-            if(!(c&0x8000)){out.clear();return false;}
-            out[size_t(y)*w+x]=rgb(c);any=true;
+            uint32_t rgba=0;
+            if(k.palette.valid) {
+                IndexedColor indexed;
+                if(!indexed_color(k.palette,c,indexed)||
+                   (any&&(first.priority!=indexed.priority||first.ratio!=indexed.ratio||first.calc!=indexed.calc))) {
+                    out.clear();return false;
+                }
+                if(!any)first=indexed;
+                rgba=indexed.rgba;
+            } else {
+                // Never treat an unresolved indexed priority token as RGB.
+                if(!(c&0x8000)){out.clear();return false;}
+                rgba=rgb(c);
+            }
+            out[size_t(y)*w+x]=rgba;any=true;
         }
     }
     return any;

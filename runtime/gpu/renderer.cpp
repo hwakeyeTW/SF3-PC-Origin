@@ -10,7 +10,7 @@
 #include "vdp1_smooth.h"
 #define HR(x) do { HRESULT hr_ = (x); if (FAILED(hr_)) { std::fprintf(stderr, "renderer: %s -> %08lX\n", #x, (unsigned long)hr_); return false; } } while (0)
 
-struct FrameCB { int scale, fb_scale, width, height, left, hide, water, side; };
+struct FrameCB { int scale, fb_scale, width, height, left, hide, water, side, indexed_material, pad[3]; };
 
 bool Renderer::buffer(Ptr<ID3D11Buffer>& b, Ptr<ID3D11ShaderResourceView>& v, uint32_t bytes, uint32_t stride) {
     D3D11_BUFFER_DESC d{bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0,
@@ -73,8 +73,8 @@ static void widen(Vdp1Shape& s, int side) {
 
 // Clear only stale material overrides when a live setting changes. Do not
 // erase a translated glyph's fractional coverage or the real VDP1 framebuffer.
-void Renderer::clear_material_markers(int scale) {
-    int c[8]={scale,kSide,512/8,0,1,0,0,0};
+void Renderer::clear_material_markers(int scale,bool indexed_only) {
+    int c[8]={scale,kSide,512/8,0,indexed_only?2:1,0,0,0};
     ctx_->UpdateSubresource(cb1_.Get(),0,nullptr,c,0,0);
     ctx_->CSSetShader(vdp1_.Get(),nullptr,0);
     ctx_->CSSetConstantBuffers(0,1,cb1_.GetAddressOf());
@@ -88,7 +88,7 @@ void Renderer::clear_material_markers(int scale) {
 }
 
 // VDP1's passes onto its two framebuffers, kept at the output's resolution.
-bool Renderer::passes(Vdp1Stream& s, int scale, int side) {
+bool Renderer::passes(Vdp1Stream& s, int scale, int side,bool palette_changed) {
     const int across = 512 / 8, down = 256 / 8;
     const bool fresh = scale != fb_scale_;
     if (fresh) {                   // the framebuffers start empty; the next list fills them
@@ -109,13 +109,20 @@ bool Renderer::passes(Vdp1Stream& s, int scale, int side) {
         fb_scale_ = scale;
     }
     const int material_mode = scale>=2 && texture2d>=1 && texture2d<=4 ? texture2d : 0;
-    if (!fresh && material_mode_ != material_mode) clear_material_markers(scale);
+    if(fresh)indexed_may_live_=false;
+    else if(material_mode_!=material_mode) {
+        clear_material_markers(scale,false);indexed_may_live_=false;
+    } else if(palette_changed&&indexed_may_live_) {
+        // Both framebuffers may outlive a palette change even with NO new
+        // VDP1 list. Remove only palette-dependent colour, not direct/glyph.
+        clear_material_markers(scale,true);indexed_may_live_=false;++indexed_clears_;
+    }
     material_mode_=material_mode;
     material2d_.select(dev_,ctx_,material_mode,scale);
     std::vector<uint32_t> list;
     for (Vdp1Pass& p : s.passes) {
         if (p.shapes.empty()) continue;
-        material2d_.prepare(p);
+        indexed_may_live_ |= material2d_.prepare(p,palette_context_);
         bool fonts = !font.empty() && letters_.begin(dev_, ctx_, font, scale);
         bins_.resize((size_t)across * down);
         for (auto& b : bins_) b.clear();
@@ -188,7 +195,11 @@ bool Renderer::passes(Vdp1Stream& s, int scale, int side) {
 
 bool Renderer::draw(VideoState& s, int scale, int left, int right, int hide) {
     int w = (left + s.width + right) * scale, h = s.height * scale;
-    if (!passes(s.vdp1, scale, std::min(std::max(left, right), kSide))) return false;
+    auto palette=material2d::palette_context(s.regs,s.cram,s.height,
+        s.own_sprites&&scale>=2&&texture2d>=1&&texture2d<=4);
+    const bool palette_changed=!(palette==palette_context_);
+    palette_context_=std::move(palette);
+    if (!passes(s.vdp1, scale, std::min(std::max(left, right), kSide),palette_changed)) return false;
     if (w <= 0 || h <= 0) return true;
     if (w != w_ || h != h_) {
         out_.Reset(); out_uav_.Reset(); out_srv_.Reset();
@@ -209,7 +220,7 @@ bool Renderer::draw(VideoState& s, int scale, int left, int right, int hide) {
     ctx_->UpdateSubresource(cram_.Get(), 0, nullptr, s.cram.data(), 0, 0);
     ctx_->UpdateSubresource(regs_.Get(), 0, nullptr, s.regs.data(), 0, 0);
     if (!s.own_sprites) ctx_->UpdateSubresource(sprite_.Get(), 0, nullptr, s.sprite.data(), (UINT)s.sprite_w * 2, 0);
-    FrameCB c{scale, s.own_sprites ? scale : 1, s.width, s.height, left, hide, water, s.own_sprites ? kSide : 0};
+    FrameCB c{scale, s.own_sprites ? scale : 1, s.width, s.height, left, hide, water, s.own_sprites ? kSide : 0, palette_context_.valid?1:0,{}};
     ctx_->UpdateSubresource(cb_.Get(), 0, nullptr, &c, 0, 0);
     ID3D11ShaderResourceView* v[5] = {vram_v_.Get(), cram_v_.Get(), regs_v_.Get(), s.own_sprites ? fb_v_[s.shown].Get() : sprite_v_.Get(), s.own_sprites ? fine_v_[s.shown].Get() : nullptr};
     ctx_->CSSetShader(vdp2_.Get(), nullptr, 0);
@@ -232,6 +243,8 @@ bool Renderer::material_probe(const VideoState& s,const char* path) {
             int(s.own_sprites),(unsigned long long)count.hits,(unsigned long long)count.uploads,
             (unsigned long long)count.rejected,(unsigned long long)count.full,(unsigned long long)count.resets,
             (unsigned long long)count.failures,material2d_.entries(),material2d_.key_bytes());
+        std::fprintf(f,"indexed_context=%d\nindexed_hits=%llu\nindexed_uploads=%llu\nindexed_clears=%llu\n",
+            int(palette_context_.valid),(unsigned long long)count.indexed_hits,(unsigned long long)count.indexed_uploads,(unsigned long long)indexed_clears_);
         if(std::fclose(f)!=0)return false;
     } else return false;
     if(!s.own_sprites)return true;

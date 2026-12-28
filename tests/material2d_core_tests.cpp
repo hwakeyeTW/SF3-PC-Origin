@@ -54,7 +54,53 @@ int main() {
     q=sprite(4);q.colour=0x8000;for(unsigned i=0;i<16;++i)v[q.tex+i]=31;
     test(make_key(q,v,1,2,key)&&decode(key,p)&&p[0]==red);
     q.colour=0x8003;test(make_key(q,v,1,2,alias)&&alias==key);
-    q.colour=0x0000;test(!eligible(q,2));
+    q.colour=0x0000;test(eligible(q,2)&&!make_key(q,v,1,2,alias)); // requires stable VDP2 context
+    // Synthetic 256-bank sprite RGB555 CRAM mode1, with homogeneous active colour calc.
+    std::vector<uint32_t> regs(256*72);std::vector<uint8_t> cram(4096);
+    auto set_line=[&](int line,int off,uint16_t val){
+        auto& word=regs[size_t(line)*72+(off>>2)];
+        word=(off&2)?(word&0xffff0000u)|val:(word&0x0000ffffu)|(uint32_t(val)<<16);
+    };
+    auto setreg=[&](int off,uint16_t val){for(int line=0;line<256;++line)set_line(line,off,val);};
+    auto setpal=[&](unsigned at,uint16_t val){cram[at]=uint8_t(val>>8);cram[at+1]=uint8_t(val);};
+    setreg(0x00,0x8000);setreg(0x0e,0x1000);setreg(0xe0,0x3020);setreg(0xe6,0x40);setreg(0xec,0x40);
+    setreg(0xf0,4);setreg(0x100,7);
+    setpal(2050,0x801f);setpal(2052,0x83e0);setpal(2,0xfc00);
+    auto ctx=palette_context(regs,cram,240,true);test(ctx.valid);
+    IndexedColor decoded;test(indexed_color(ctx,1,decoded)&&decoded.rgba==red&&decoded.priority==4&&decoded.ratio==7&&decoded.calc);
+    test(!indexed_color(ctx,0,decoded)&&!indexed_color(ctx,2046,decoded)&&!indexed_color(ctx,0x8001,decoded));
+    for(unsigned j=0;j<16;++j)v[q.tex+j]=uint8_t(1+j%2);
+    Key index;test(make_key(q,v,1,2,index,&ctx)&&index.palette.valid&&decode(index,p)&&p[0]==red&&p[1]==green);
+    // The same source bytes and same source address must not hit stale colours.
+    setpal(2050,0xfc00);auto changed=palette_context(regs,cram,240,true);
+    test(changed.valid&&changed!=ctx&&make_key(q,v,1,2,alias,&changed)&&!(alias==index)&&hash(alias)!=hash(index)&&decode(alias,p)&&p[0]==blue);
+    setpal(2050,0x801f);
+    auto changed_cram=palette_context(regs,cram,240,true);test(changed_cram==ctx);
+    // Palette MSB changes calc under CS3; mixed calc cannot pass.
+    setpal(2052,0x03e0);auto mixed=palette_context(regs,cram,240,true);
+    test(make_key(q,v,1,2,alias,&mixed)&&!decode(alias,p));setpal(2052,0x83e0);
+    // Mode0 aliases high palette bank addresses; mode1 preserves the high bit.
+    setreg(0x0e,0);auto mode0=palette_context(regs,cram,240,true);
+    test(mode0.valid&&indexed_color(mode0,1,decoded)&&decoded.rgba==blue);
+    setreg(0x0e,0x2000);test(!palette_context(regs,cram,240,true).valid);setreg(0x0e,0x1000);
+    test(!palette_context(regs,cram,240,false).valid);
+    for(int off:{0x00,0x0e,0xe0,0xe2,0xe6,0xec,0xf0,0xf2,0xf4,0xf6,0x100,0x102,0x104,0x106}){
+        uint32_t oldword=regs[239*72+(off>>2)];uint16_t oldreg=uint16_t((off&2)?oldword:oldword>>16);
+        set_line(239,off,oldreg^1);
+        test(!palette_context(regs,cram,240,true).valid);
+        set_line(239,off,oldreg);
+    }
+    // Unrelated display layer change does not invalidate the palette context.
+    set_line(239,0x20,1);test(palette_context(regs,cram,240,true)==ctx);set_line(239,0x20,0);
+    setreg(0xf0,0);auto zero=palette_context(regs,cram,240,true);test(!indexed_color(zero,1,decoded));
+    setreg(0xf0,4);setreg(0xe0,2);auto flag=palette_context(regs,cram,240,true);test(!indexed_color(flag,0x8001,decoded));
+    // Type8 puts priority in raw bit7. Distinct ranks within one art texture
+    // reject rather than filter across semantic priority boundaries.
+    setreg(0xe0,0x3008);setreg(0xf0,0x0304);auto mixed_rank=palette_context(regs,cram,240,true);
+    v[q.tex]=1;v[q.tex+1]=129;test(make_key(q,v,1,2,alias,&mixed_rank)&&!decode(alias,p));
+    // Type9 puts colour-calc ratio in raw bit6. Distinct ratios reject too.
+    setreg(0xe0,0x3009);setreg(0xf0,4);setreg(0x100,0x0907);auto mixed_ratio=palette_context(regs,cram,240,true);
+    v[q.tex]=1;v[q.tex+1]=65;test(make_key(q,v,1,2,alias,&mixed_ratio)&&!decode(alias,p));
     // Palette/MMPX parity goldens independently generated from the prior
     // reviewed NumPy Listings 3-4 implementation on this synthetic pattern.
     constexpr uint32_t pal[]={0,0xff102030,0xff4080a0,0xffd0e0f0,0xff40a020,0xff203050};
