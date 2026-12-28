@@ -36,9 +36,8 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include "display_vs.h"
-#include "display_ps.h"
 #include "renderer.h"
+#include "screen_filter.h"
 using Microsoft::WRL::ComPtr;
 
 
@@ -61,10 +60,7 @@ static std::atomic<uint32_t> g_mask;            // buttons still held from the m
 static ComPtr<ID3D11Device> g_dev;
 static ComPtr<ID3D11DeviceContext> g_ctx;
 static ComPtr<IDXGISwapChain2> g_swap;
-static ComPtr<ID3D11VertexShader> g_vs;
-static ComPtr<ID3D11PixelShader> g_ps;
-static ComPtr<ID3D11SamplerState> g_linear;
-static ComPtr<ID3D11Buffer> g_cb;
+static ScreenFilter g_screen;
 static ComPtr<ID3D11Texture2D> g_tex;
 static ComPtr<ID3D11ShaderResourceView> g_srv;
 static Renderer g_renderer;
@@ -72,9 +68,10 @@ static ComPtr<ID2D1DeviceContext> g_d2d;
 static ComPtr<IDWriteFactory> g_write;
 static HANDLE g_latency;
 static int g_tex_w, g_tex_h, g_win_w, g_win_h;
+static UINT g_native_rows;                     // emulated visible rows, not render detail
+static uint64_t g_screen_generation;           // advance only on a new composed picture
 static float g_across = 1;                       // how wide the picture is, of a 4:3 one
 static std::string g_gpu_name;
-struct DisplayCB { float sw, sh, dw, dh; int smooth, pad[3]; };
 
 #define HR(x) do { HRESULT hr_ = (x); if (FAILED(hr_)) { std::fprintf(stderr, "Direct3D: %s -> %08lX\n", #x, (unsigned long)hr_); return false; } } while (0)
 
@@ -106,14 +103,7 @@ static bool d3d_open() {
     fac->MakeWindowAssociation(g_wnd, DXGI_MWA_NO_ALT_ENTER);
     g_swap->SetMaximumFrameLatency(std::getenv("SF3_LATENCY") ? std::atoi(std::getenv("SF3_LATENCY")) : 2);   // one picture in hand: a light game leaves the GPU at its slowest clock
     g_latency = g_swap->GetFrameLatencyWaitableObject();
-    HR(g_dev->CreateVertexShader(g_display_vs, sizeof g_display_vs, nullptr, &g_vs));
-    HR(g_dev->CreatePixelShader(g_display_ps, sizeof g_display_ps, nullptr, &g_ps));
-    D3D11_SAMPLER_DESC sd{};
-    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    HR(g_dev->CreateSamplerState(&sd, &g_linear));
-    D3D11_BUFFER_DESC bd{sizeof(DisplayCB), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
-    HR(g_dev->CreateBuffer(&bd, nullptr, &g_cb));
+    if (!g_screen.open(g_dev.Get(), g_ctx.Get())) return false;
     if (!g_renderer.open(g_dev.Get(), g_ctx.Get())) return false;
     ComPtr<ID2D1Factory1> f2;
     D2D1_FACTORY_OPTIONS fo{};
@@ -135,6 +125,8 @@ static bool upload(const Frame& f) {
         g_across = 1;
     }
     g_ctx->UpdateSubresource(g_tex.Get(), 0, nullptr, f.px.data(), (UINT)f.w * 4, 0);
+    g_native_rows = (UINT)f.h;
+    ++g_screen_generation;
     return true;
 }
 
@@ -184,6 +176,8 @@ static bool render(VideoState& s, bool again = false) {     // again: the same p
     g_tex.Reset();
     g_tex_w = g_renderer.w(); g_tex_h = g_renderer.h();
     g_across = (float)(s.width + 2 * side) / s.width;
+    g_native_rows = (UINT)s.height;
+    ++g_screen_generation;
     return true;
 }
 
@@ -850,23 +844,27 @@ static bool draw() {
     const float black[4] = {0, 0, 0, 1};
     g_ctx->ClearRenderTargetView(rt.Get(), black);
     if (g_srv) {
-        float dw = (float)w, dh = (float)h, shape = g_across > 1 ? 16.f / 9 : 4.f / 3;
-        if (dw > dh * shape) dw = dh * shape; else dh = dw / shape;
-        dw = dh * 4 / 3 * g_across;                         // whole dots make a wide picture a hair wider than 16:9
-        D3D11_VIEWPORT vp{(float)(int)((w - dw) / 2), (float)(int)((h - dh) / 2), dw, dh, 0, 1};
-        DisplayCB c{(float)g_tex_w, (float)g_tex_h, dw, dh, g_conf.filter, {}};
-        g_ctx->UpdateSubresource(g_cb.Get(), 0, nullptr, &c, 0, 0);
-        g_ctx->OMSetRenderTargets(1, rt.GetAddressOf(), nullptr);
-        g_ctx->RSSetViewports(1, &vp);
-        g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        g_ctx->VSSetShader(g_vs.Get(), nullptr, 0);
-        g_ctx->PSSetShader(g_ps.Get(), nullptr, 0);
-        g_ctx->PSSetShaderResources(0, 1, g_srv.GetAddressOf());
-        g_ctx->PSSetSamplers(0, 1, g_linear.GetAddressOf());
-        g_ctx->PSSetConstantBuffers(0, 1, g_cb.GetAddressOf());
-        g_ctx->Draw(3, 0);
-        ID3D11RenderTargetView* none = nullptr;
-        g_ctx->OMSetRenderTargets(1, &none, nullptr);
+        // Process only the composed video; Direct2D host UI remains below this
+        // block, and F12 reads the actual presented viewport afterwards.
+        const auto now = g_screen.draw(rt.Get(), g_srv.Get(), (UINT)g_tex_w, (UINT)g_tex_h, g_native_rows,
+                                       (UINT)w, (UINT)h, g_across, g_conf.screen_filter, g_conf.filter != 0, g_screen_generation);
+        static ScreenFilterResult prev;
+        const bool changed = now.requested != prev.requested || now.effective != prev.effective || now.reason != prev.reason;
+        if ((now.requested || prev.requested) && (changed || now.source_w != prev.source_w || now.source_h != prev.source_h ||
+            now.target_w != prev.target_w || now.target_h != prev.target_h || now.legacy_smooth != prev.legacy_smooth)) {
+            std::fprintf(stderr, "screen-filter: selected=%d effective=%d fallback=%s reason=%d source=%ux%u target=%ux%u viewport=%.1f,%.1f %.1fx%.1f EASU=%u RCAS=%u reused=%d\n",
+                now.requested, now.effective, now.legacy_smooth ? "smooth" : "sharp", (int)now.reason, now.source_w, now.source_h,
+                now.target_w, now.target_h, now.viewport.TopLeftX, now.viewport.TopLeftY, now.viewport.Width, now.viewport.Height,
+                now.easu_passes, now.rcas_passes, (int)now.reused);
+        }
+        if (changed && now.requested >= 2) {
+            if (now.effective == 2) osd(T(L"全畫面濾鏡：EASU 已啟用"));
+            else if (now.effective == 3) osd(T(L"全畫面濾鏡：EASU＋弱 RCAS 已啟用"));
+            else if (now.reason == ScreenFilterResult::UnsupportedSize) osd(T(L"全畫面濾鏡：目前解析度不適用，沿用原顯示方式"));
+            else osd(T(L"全畫面濾鏡：無法啟用，沿用原顯示方式"));
+        } else if (changed && now.requested == 1 && now.reason == ScreenFilterResult::Unavailable)
+            osd(T(L"全畫面濾鏡：無法啟用，沿用原顯示方式"));
+        prev = now;
     }
     if (g_menu_open || GetTickCount64() < g_osd_until) {
         ComPtr<IDXGISurface> surf;

@@ -17,3 +17,19 @@ float4 ps(V i) : SV_Target {
     if (!smooth_dots) f = saturate((f - 0.5) * max(dest / source, 1) + 0.5);
     return float4(picture.SampleLevel(linear_clamp, (dot0 + f) / source, 0).rgb, 1);
 }
+
+// FSR1 has already produced the exact integral viewport. No second scaler.
+float4 ps_copy(V i) : SV_Target {
+    int2 p = clamp(int2(i.uv * source), int2(0,0), int2(source)-1);
+    return float4(picture.Load(int3(p,0)).rgb,1);
+}
+
+// CRT scanlines only. pad.x is the emulated visible row count, not the
+// supersampled texture height. Keep the last legacy display scaler underneath.
+float4 ps_crt(V i) : SV_Target {
+    float4 c=ps(i);
+    float rowPitch=dest.y/max(float(pad.x),1.0);
+    float phase=frac(i.uv.y*pad.x);
+    float strength=0.30*saturate(rowPitch-1.0);
+    return float4(c.rgb*(1.0-strength*smoothstep(0.4,0.9,phase)),1);
+}
