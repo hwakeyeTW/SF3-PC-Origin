@@ -71,9 +71,22 @@ int main() {
     test(!indexed_color(ctx,0,decoded)&&!indexed_color(ctx,2046,decoded)&&!indexed_color(ctx,0x8001,decoded));
     for(unsigned j=0;j<16;++j)v[q.tex+j]=uint8_t(1+j%2);
     Key index;test(make_key(q,v,1,2,index,&ctx)&&index.palette.valid&&decode(index,p)&&p[0]==red&&p[1]==green);
+    unsigned physical=0;
+    test(indexed_color(ctx,1,decoded,&physical)&&physical==1025);
+    test(index.dependencies.count()==2&&index.dependencies[1025]&&index.dependencies[1026]);
+    // An unrelated physical word changes the full snapshot, but neither
+    // colour key nor live indexed dependencies. Exact referenced value still matters.
+    setpal(2054,0x8755);auto other=palette_context(regs,cram,240,true);
+    test(other!=ctx&&make_key(q,v,1,2,alias,&other)&&alias==index&&hash(alias)==hash(index));
+    test(!dependencies_changed(ctx,other,index.dependencies)&&decode(alias,p)&&p[0]==red&&p[1]==green);
+    test(dependencies_changed(ctx,{},index.dependencies)&&!dependencies_changed(ctx,{},PaletteDependencies{}));
+    auto semantic=ctx;semantic.regs[6]^=1;test(dependencies_changed(ctx,semantic,index.dependencies));
+    setpal(2054,0);
+
     // The same source bytes and same source address must not hit stale colours.
     setpal(2050,0xfc00);auto changed=palette_context(regs,cram,240,true);
     test(changed.valid&&changed!=ctx&&make_key(q,v,1,2,alias,&changed)&&!(alias==index)&&hash(alias)!=hash(index)&&decode(alias,p)&&p[0]==blue);
+    test(dependencies_changed(ctx,changed,index.dependencies));
     setpal(2050,0x801f);
     auto changed_cram=palette_context(regs,cram,240,true);test(changed_cram==ctx);
     // Palette MSB changes calc under CS3; mixed calc cannot pass.
@@ -82,8 +95,21 @@ int main() {
     // Mode0 aliases high palette bank addresses; mode1 preserves the high bit.
     setreg(0x0e,0);auto mode0=palette_context(regs,cram,240,true);
     test(mode0.valid&&indexed_color(mode0,1,decoded)&&decoded.rgba==blue);
+    test(make_key(q,v,1,2,alias,&mode0)&&alias.dependencies.count()==2&&alias.dependencies[1]&&alias.dependencies[2]&&!alias.dependencies[1025]);
     setreg(0x0e,0x2000);test(!palette_context(regs,cram,240,true).valid);setreg(0x0e,0x1000);
     test(!palette_context(regs,cram,240,false).valid);
+    // Only sampled source tokens count: second end-code and flip order
+    // discard different tokens without inventing palette references.
+    for(unsigned k=3;k<=5;++k)setpal(2048+2*k,0xfc00);
+    auto endsctx=palette_context(regs,cram,240,true);
+    const uint8_t code[]{1,0,255,2,255,3,4,5,1,1,1,1,1,1,1,1};
+    std::copy(std::begin(code),std::end(code),v.begin()+q.tex);
+    auto e=q;e.mode|=1u<<22;
+    test(make_key(e,v,1,2,alias,&endsctx)&&decode(alias,p)&&alias.dependencies.count()==2&&alias.dependencies[1025]&&alias.dependencies[1026]);
+    e.mode|=1u<<20;test(make_key(e,v,1,2,alias,&endsctx)&&decode(alias,p)&&alias.dependencies.count()==5&&alias.dependencies[1029]);
+    for(unsigned j=0;j<16;++j)v[q.tex+j]=uint8_t(1+j%2);
+    for(unsigned k=3;k<=5;++k)setpal(2048+2*k,0);
+
     for(int off:{0x00,0x0e,0xe0,0xe2,0xe6,0xec,0xf0,0xf2,0xf4,0xf6,0x100,0x102,0x104,0x106}){
         uint32_t oldword=regs[239*72+(off>>2)];uint16_t oldreg=uint16_t((off&2)?oldword:oldword>>16);
         set_line(239,off,oldreg^1);

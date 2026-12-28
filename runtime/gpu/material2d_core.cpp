@@ -26,6 +26,14 @@ PaletteContext palette_context(const std::vector<uint32_t>& lines,const std::vec
     if((c.regs[1]>>12&3)>=2)return {};
     c.cram=cram;c.valid=true;return c;
 }
+bool dependencies_changed(const PaletteContext& old,const PaletteContext& next,const PaletteDependencies& deps) {
+    if(deps.none())return false;
+    if(!old.valid||!next.valid||old.regs!=next.regs||old.cram.size()!=4096||next.cram.size()!=4096)return true;
+    if(old.cram==next.cram)return false;
+    for(unsigned i=0;i<2048;++i)if(deps[i]&&(old.cram[2*i]!=next.cram[2*i]||old.cram[2*i+1]!=next.cram[2*i+1]))return true;
+    return false;
+}
+static bool reduce_palette(Key&);
 uint64_t hash(const Key& k) {
     uint64_t h = 14695981039346656037ull;
     auto byte=[&](uint8_t b){h=(h^b)*1099511628211ull;};
@@ -69,6 +77,10 @@ bool make_key(const Vdp1Shape& s,const std::vector<uint8_t>& vram,int algorithm,
         if(!(k.bank&0x8000)) {
             if(!palette||!palette->valid)return false;
             k.palette=*palette;
+            // Canonicalize actually sampled words without weakening decode.
+            // Unresolvable tokens retain the full snapshot and fail decode;
+            // homogeneous composition semantics are still checked in decode.
+            reduce_palette(k);
         }
     }
     return true;
@@ -117,7 +129,7 @@ bool foreground(const std::vector<uint32_t>& lines,const std::vector<uint8_t>& v
     // Do not apply this foreground route to an opaque normal background or a blank plane.
     return filled && filled<out.size();
 }
-bool indexed_color(const PaletteContext& c,uint16_t token,IndexedColor& result) {
+bool indexed_color(const PaletteContext& c,uint16_t token,IndexedColor& result,unsigned* physical_word) {
     if(!c.valid||c.cram.size()!=4096)return false;
     const unsigned mode=c.regs[1]>>12&3,spctl=c.regs[2],type=spctl&15;
     if(mode>=2||((spctl>>5&1)&&(token&0x8000)&&type<8))return false; // direct is not indexed
@@ -138,26 +150,30 @@ bool indexed_color(const PaletteContext& c,uint16_t token,IndexedColor& result) 
     bool calc=(c.regs[5]>>6&1)&&(cs==0?pri<=cn:cs==1?pri==cn:cs==2?pri>=cn:bool(pal>>15));
     unsigned ratio=c.regs[10+(ci>>1)]>>((ci&1)*8)&31;
     result={rgb(pal),uint8_t(pri),uint8_t(ratio),calc};
+    if(physical_word)*physical_word=at/2;
     return true;
 }
-bool decode(const Key& k,Pixels& out) {
+// The same raw-centre traversal serves exact palette dependencies and colour
+// decode. In particular, SPD, ECD, second end-code and flip semantics must not
+// disagree: FSR may sample any valid decoded source dot in its footprint.
+static bool valid_source(const Key& k) {
+    unsigned w=k.w(),h=k.h(),fmt=k.mode>>3&7;size_t n=size_t(w)*h;
+    return w&&h&&w<=504&&h<=255&&fmt<=5&&k.raw.size()==(fmt<2?(n+1)/2:fmt<5?n:n*2)&&
+        (fmt!=1||k.lut.size()==32)&&(!k.palette.valid||(fmt==4&&!(k.bank&0x8000)));
+}
+template<class Fn> static bool visit_texels(const Key& k,Fn&& visit) {
+    if(!valid_source(k))return false;
     unsigned w=k.w(),h=k.h(),fmt=k.mode>>3&7;
-    size_t n=size_t(w)*h;
-    if(!w||!h||w>504||h>255||fmt>5||k.raw.size()!=(fmt<2?(n+1)/2:fmt<5?n:n*2) ||
-       (fmt==1 && k.lut.size()!=32)) return false;
-    out.assign(n,0);
     bool flipx=k.mode>>20&1,flipy=k.mode>>21&1,spd=k.mode>>6&1,ecd=k.mode>>7&1,ends=k.mode>>22&1;
     unsigned stop=fmt<2?15:fmt<5?255:0x7fff;
     bool any=false;
-    IndexedColor first;
-    if(k.palette.valid && (fmt!=4 || (k.bank&0x8000))) return false;
     for(unsigned y=0;y<h;++y) {
-        unsigned sy=flipy?h-1-y:y, seen=0;
+        unsigned sy=flipy?h-1-y:y,seen=0;
         for(unsigned x=0;x<w;++x) {
             unsigned sx=flipx?w-1-x:x;size_t i=size_t(sy)*w+sx;
             unsigned v=fmt<2?(k.raw[i>>1]>>(i&1?0:4))&15:fmt<5?k.raw[i]:(k.raw[i*2]<<8)|k.raw[i*2+1];
-            if(!spd&&!v) continue;
-            if(!ecd && v==stop){++seen;continue;}
+            if(!spd&&!v)continue;
+            if(!ecd&&v==stop){++seen;continue;}
             if(!ecd&&ends&&seen>=2)continue;
             uint16_t c=uint16_t(v);
             switch(fmt) {
@@ -167,24 +183,48 @@ bool decode(const Key& k,Pixels& out) {
                 case 3:c=uint16_t(k.bank|(v&127));break;
                 case 4:c=uint16_t(k.bank|v);break;
             }
-            uint32_t rgba=0;
-            if(k.palette.valid) {
-                IndexedColor indexed;
-                if(!indexed_color(k.palette,c,indexed)||
-                   (any&&(first.priority!=indexed.priority||first.ratio!=indexed.ratio||first.calc!=indexed.calc))) {
-                    out.clear();return false;
-                }
-                if(!any)first=indexed;
-                rgba=indexed.rgba;
-            } else {
-                // Never treat an unresolved indexed priority token as RGB.
-                if(!(c&0x8000)){out.clear();return false;}
-                rgba=rgb(c);
-            }
-            out[size_t(y)*w+x]=rgba;any=true;
+            if(!visit(size_t(y)*w+x,c))return false;
+            any=true;
         }
     }
     return any;
+}
+static bool reduce_palette(Key& k) {
+    // Format4's bank is fixed and index is one byte, hence only 256 distinct
+    // tokens ever need validation. Keep full snapshot if decode is unsupported.
+    PaletteDependencies deps;
+    std::bitset<256> seen;
+    if(!visit_texels(k,[&](size_t,uint16_t token){
+        if(seen[token&255])return true;
+        IndexedColor color;unsigned word=0;
+        if(!indexed_color(k.palette,token,color,&word))return false;
+        seen.set(token&255);deps.set(word);return true;
+    }))return false;
+    k.dependencies=deps;
+    for(unsigned i=0;i<2048;++i)if(!deps[i])k.palette.cram[2*i]=k.palette.cram[2*i+1]=0;
+    return true;
+}
+bool decode(const Key& k,Pixels& out) {
+    if(!valid_source(k))return false;
+    out.assign(size_t(k.w())*k.h(),0);
+    IndexedColor first;bool any=false;
+    const bool ok=visit_texels(k,[&](size_t at,uint16_t c){
+        uint32_t rgba=0;
+        if(k.palette.valid) {
+            IndexedColor indexed;
+            if(!indexed_color(k.palette,c,indexed)||
+               (any&&(first.priority!=indexed.priority||first.ratio!=indexed.ratio||first.calc!=indexed.calc)))return false;
+            if(!any)first=indexed;
+            rgba=indexed.rgba;
+        } else {
+            // Never treat an unresolved indexed priority token as RGB.
+            if(!(c&0x8000))return false;
+            rgba=rgb(c);
+        }
+        out[at]=rgba;any=true;return true;
+    });
+    if(!ok)out.clear();
+    return ok;
 }
 static uint32_t pixel(const Pixels& p,int w,int h,int x,int y) {
     return p[size_t(std::clamp(y,0,h-1))*w+std::clamp(x,0,w-1)];

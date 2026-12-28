@@ -88,9 +88,9 @@ ID3D11ShaderResourceView* Material2dCache::foreground(const std::vector<uint32_t
     }
     plane_pixels_.swap(plane_next_);++stats_.foreground_uploads;return plane_view_.Get();
 }
-Material2dCache::Outcome Material2dCache::bind(Vdp1Shape& s,const std::vector<uint8_t>& vram,const PaletteContext& palette) {
+Material2dCache::Outcome Material2dCache::bind(Vdp1Shape& s,const std::vector<uint8_t>& vram,const PaletteContext& palette,PaletteDependencies& deps) {
     Key k;
-    if(!make_key(s,vram,mode_,factor_,k,&palette))return Outcome::Unsupported;
+    if(!make_key(s,vram,mode_,factor_,k,&palette)||(k.palette.valid&&k.dependencies.none()))return Outcome::Unsupported;
     auto digest=hash(k);
     auto tag=[&](const Rect& r) {
         s.mode|=kMarked;
@@ -100,7 +100,7 @@ Material2dCache::Outcome Material2dCache::bind(Vdp1Shape& s,const std::vector<ui
     for(const auto& e:entries_) {
         // Digest is only a lookup accelerator; exact content equality is
         // required, including differently loaded CLUT and end/mask semantics.
-        if(e.hash==digest&&e.key==k){tag(e.rect);++stats_.hits;if(k.palette.valid)++stats_.indexed_hits;return Outcome::Ok;}
+        if(e.hash==digest&&e.key==k){tag(e.rect);++stats_.hits;if(k.palette.valid){++stats_.indexed_hits;deps|=k.dependencies;}return Outcome::Ok;}
     }
     const auto charge=k.bytes()+sizeof(Entry)-sizeof(Key);
     Shelf next=shelf_;Rect r;
@@ -109,18 +109,19 @@ Material2dCache::Outcome Material2dCache::bind(Vdp1Shape& s,const std::vector<ui
     Pixels pixels;
     if(!decode(k,pixels))return Outcome::Unsupported;
     if(!store(atlas_.Get(),k,r,std::move(pixels)))return Outcome::Failed;
-    tag(r);if(k.palette.valid)++stats_.indexed_uploads;
+    tag(r);if(k.palette.valid){++stats_.indexed_uploads;deps|=k.dependencies;}
     entries_.push_back({std::move(k),r,digest,charge});
     shelf_=next;key_bytes_+=charge;++stats_.uploads;return Outcome::Ok;
 }
-bool Material2dCache::prepare(Vdp1Pass& p,const PaletteContext& palette) {
+bool Material2dCache::prepare(Vdp1Pass& p,const PaletteContext& palette,PaletteDependencies* accepted) {
+    PaletteDependencies deps;
     const bool old=!entries_.empty();
     auto one=[&]() {
-        bool crowded=false;
+        bool crowded=false;deps.reset(); // an atlas retry replaces all binds for this pass
         for(auto& s:p.shapes) {
             s.mode&=~kMarked;
             if(!mode_||!view_||!p.vram||!eligible(s,factor_))continue;
-            auto result=bind(s,*p.vram,palette);
+            auto result=bind(s,*p.vram,palette,deps);
             if(result==Outcome::Unsupported)++stats_.rejected;
             else if(result==Outcome::Failed)++stats_.failures;
             else if(result==Outcome::Full){++stats_.full;crowded=true;}
@@ -130,5 +131,6 @@ bool Material2dCache::prepare(Vdp1Pass& p,const PaletteContext& palette) {
     // No dispatch has used this pass yet, so retry all shape bindings after
     // cache reset; never invalidate an atlas region during a submitted pass.
     if(one()&&old){clear();one();}
-    return std::any_of(p.shapes.begin(),p.shapes.end(),[](const Vdp1Shape& s){return (s.mode&kMarked)&&s.sink[3]>0.5f;});
+    if(accepted)*accepted=deps;
+    return deps.any();
 }

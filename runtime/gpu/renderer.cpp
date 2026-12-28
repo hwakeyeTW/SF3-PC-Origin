@@ -26,6 +26,12 @@ bool Renderer::buffer(Ptr<ID3D11Buffer>& b, Ptr<ID3D11ShaderResourceView>& v, ui
 }
 
 bool Renderer::open(ID3D11Device* d, ID3D11DeviceContext* c) {
+    if(dev_&&(dev_!=d||ctx_!=c)) {
+        // Device-owned retained framebuffers cannot survive reopening.
+        fb_scale_=0;w_=h_=sw_=sh_=0;shapes_n_=tiles_n_=0;
+        palette_live_[0].reset();palette_live_[1].reset();palette_context_={};
+        letters_.begin(d,c,"",1); // drop any previous device-owned font sheet
+    }
     dev_ = d; ctx_ = c;
     auto shader = [&](const char* name, const void* ours, size_t size, Microsoft::WRL::ComPtr<ID3D11ComputeShader>& to) {
         std::vector<char> code;
@@ -73,12 +79,12 @@ static void widen(Vdp1Shape& s, int side) {
 
 // Clear only stale material overrides when a live setting changes. Do not
 // erase a translated glyph's fractional coverage or the real VDP1 framebuffer.
-void Renderer::clear_material_markers(int scale,bool indexed_only) {
+void Renderer::clear_material_markers(int scale,bool indexed_only,unsigned fb_mask) {
     int c[8]={scale,kSide,512/8,0,indexed_only?2:1,0,0,0};
     ctx_->UpdateSubresource(cb1_.Get(),0,nullptr,c,0,0);
     ctx_->CSSetShader(vdp1_.Get(),nullptr,0);
     ctx_->CSSetConstantBuffers(0,1,cb1_.GetAddressOf());
-    for(int i=0;i<2;++i) {
+    for(int i=0;i<2;++i)if(fb_mask&(1u<<i)) {
         ID3D11UnorderedAccessView* u[2]={nullptr,fine_u_[i].Get()};
         ctx_->CSSetUnorderedAccessViews(0,2,u,nullptr);
         ctx_->Dispatch(512*scale/8,256*scale/8,1);
@@ -88,7 +94,7 @@ void Renderer::clear_material_markers(int scale,bool indexed_only) {
 }
 
 // VDP1's passes onto its two framebuffers, kept at the output's resolution.
-bool Renderer::passes(Vdp1Stream& s, int scale, int side,bool palette_changed) {
+bool Renderer::passes(Vdp1Stream& s, int scale, int side,unsigned palette_clear) {
     const int across = 512 / 8, down = 256 / 8;
     const bool fresh = scale != fb_scale_;
     if (fresh) {                   // the framebuffers start empty; the next list fills them
@@ -109,20 +115,34 @@ bool Renderer::passes(Vdp1Stream& s, int scale, int side,bool palette_changed) {
         fb_scale_ = scale;
     }
     const int material_mode = scale>=2 && texture2d>=1 && texture2d<=4 ? texture2d : 0;
-    if(fresh)indexed_may_live_=false;
+    if(fresh)palette_live_[0].reset(),palette_live_[1].reset();
     else if(material_mode_!=material_mode) {
-        clear_material_markers(scale,false);indexed_may_live_=false;
-    } else if(palette_changed&&indexed_may_live_) {
-        // Both framebuffers may outlive a palette change even with NO new
-        // VDP1 list. Remove only palette-dependent colour, not direct/glyph.
-        clear_material_markers(scale,true);indexed_may_live_=false;++indexed_clears_;
+        clear_material_markers(scale,false,3);palette_live_[0].reset();palette_live_[1].reset();
+    } else if(palette_clear) {
+        // Unlike a global CRAM comparison, these are actual dependencies of
+        // retained RGB markers in the affected framebuffer(s), even if hidden.
+        clear_material_markers(scale,true,palette_clear);
+        for(unsigned i=0;i<2;++i)if(palette_clear&(1u<<i))palette_live_[i].reset();
+        ++indexed_clears_;
     }
     material_mode_=material_mode;
     material2d_.select(dev_,ctx_,material_mode,scale);
     std::vector<uint32_t> list;
     for (Vdp1Pass& p : s.passes) {
         if (p.shapes.empty()) continue;
-        indexed_may_live_ |= material2d_.prepare(p,palette_context_);
+        // Only an explicit whole emulated framebuffer fill is a proven
+        // dependency retirement. Partial/uncertain overwrites keep the union.
+        // Clear indexed markers beyond the current wide extent as well, so a
+        // later viewport expansion cannot expose a marker from before the fill.
+        const bool whole_fill=std::any_of(p.shapes.begin(),p.shapes.end(),[](const Vdp1Shape& z){
+            return (z.mode>>16&15)==4&&z.a[0]<=0&&z.a[1]<=0&&z.c[0]>=511&&z.c[1]>=255;
+        });
+        if(whole_fill&&palette_live_[p.fb].any()) {
+            clear_material_markers(scale,true,1u<<p.fb);palette_live_[p.fb].reset();
+        }
+        material2d::PaletteDependencies accepted;
+        material2d_.prepare(p,palette_context_,&accepted);
+        palette_live_[p.fb]|=accepted; // never tied to atlas eviction/rebinding
         bool fonts = !font.empty() && letters_.begin(dev_, ctx_, font, scale);
         bins_.resize((size_t)across * down);
         for (auto& b : bins_) b.clear();
@@ -197,9 +217,11 @@ bool Renderer::draw(VideoState& s, int scale, int left, int right, int hide) {
     int w = (left + s.width + right) * scale, h = s.height * scale;
     auto palette=material2d::palette_context(s.regs,s.cram,s.height,
         s.own_sprites&&scale>=2&&texture2d>=1&&texture2d<=4);
-    const bool palette_changed=!(palette==palette_context_);
+    unsigned palette_clear=0;
+    if(palette!=palette_context_)for(unsigned i=0;i<2;++i)
+        if(material2d::dependencies_changed(palette_context_,palette,palette_live_[i]))palette_clear|=1u<<i;
     palette_context_=std::move(palette);
-    if (!passes(s.vdp1, scale, std::min(std::max(left, right), kSide),palette_changed)) return false;
+    if (!passes(s.vdp1, scale, std::min(std::max(left, right), kSide),palette_clear)) return false;
     if (w <= 0 || h <= 0) return true;
     if (w != w_ || h != h_) {
         out_.Reset(); out_uav_.Reset(); out_srv_.Reset();

@@ -90,6 +90,64 @@ static void clear_shader(ID3D11Device* d,ID3D11DeviceContext* c) {
         c->Unmap(staging.Get(),0);
     }
 }
+// Two retained framebuffers have disjoint palette dependencies. Real
+// compute dispatch + readback exercises invalidation without a new VDP1 pass.
+static Vdp1Pass art_bank(int fb,int add) {
+    auto p=art();p.fb=fb;
+    for(int i=0;i<64;++i)(*p.vram)[0x100+i]+=uint8_t(add);
+    return p;
+}
+static void independent_palettes(ID3D11Device* d,ID3D11DeviceContext* c,const std::string& dir) {
+    Renderer r;check(r.open(d,c));r.texture2d=1;
+    auto s=state();for(int i=1;i<=3;++i)palette(s,i+6,i==1?0x801f:i==2?0x83e0:0xfc00);
+    s.vdp1.passes.push_back(art_bank(1,6));
+    auto a=draw(r,s,dir+"/dual-a");s.shown=1;auto b=draw(r,s,dir+"/dual-b");
+    check(a.indexed()>0&&b.indexed()>0&&a.direct()>0&&b.direct()>0);
+    palette(s,250,0x8777);
+    auto unrel_b=draw(r,s,dir+"/unrelated-b");s.shown=0;auto unrel_a=draw(r,s,dir+"/unrelated-a");
+    check(unrel_b.fine==b.fine&&unrel_b.raw==b.raw&&unrel_b.frame.px==b.frame.px);
+    check(unrel_a.fine==a.fine&&unrel_a.raw==a.raw&&unrel_a.frame.px==a.frame.px);
+    // One referenced change affects only FB0; no redraw of either buffer.
+    palette(s,1,0x8a10);s.shown=1;auto still_b=draw(r,s,dir+"/still-b");
+    s.shown=0;auto retired_a=draw(r,s,dir+"/retired-a");
+    check(still_b.fine==b.fine&&still_b.raw==b.raw&&still_b.frame.px==b.frame.px);
+    check(!retired_a.indexed()&&retired_a.raw==a.raw&&retired_a.direct()==a.direct());
+    for(size_t j=0;j<a.fine.size();++j)if((a.fine[j]&511)==256)check(a.fine[j]==retired_a.fine[j]);
+    palette(s,7,0x8b10);s.shown=1;auto retired_b=draw(r,s,dir+"/retired-b");
+    check(!retired_b.indexed()&&retired_b.raw==b.raw&&retired_b.direct()==b.direct());
+    // A complete fill retires old deps; a new shape on FB0 references 7..9.
+    s.vdp1.passes.push_back(art_bank(0,0));s.shown=0;check(draw(r,s,dir+"/old-deps").indexed()>0);
+    s.vdp1.passes.push_back(art_bank(0,6));auto new_a=draw(r,s,dir+"/new-deps");
+    palette(s,1,0x8a11);auto filled=draw(r,s,dir+"/retired-deps-stay");
+    check(filled.fine==new_a.fine&&filled.raw==new_a.raw&&filled.indexed()>0);
+    // Partial fill must NOT discard still-live dependency set.
+    auto tiny=fill();tiny.shapes[0].a[0]=2;tiny.shapes[0].a[1]=2;tiny.shapes[0].c[0]=3;tiny.shapes[0].c[1]=3;
+    s.vdp1.passes.push_back(tiny);auto partial=draw(r,s,dir+"/partial-fill");check(partial.indexed()>0&&partial.indexed()<filled.indexed());
+    palette(s,8,0x840f);auto partial_retired=draw(r,s,dir+"/partial-relevant");
+    check(!partial_retired.indexed()&&partial_retired.raw==partial.raw);
+    // Atlas eviction is not a framebuffer lifetime event. Fill FB0 with a
+    // live indexed sprite, churn direct entries on FB1, then mutate FB0's used word.
+    s.vdp1.passes.push_back(art_bank(0,0));auto before=draw(r,s,dir+"/evict-before");check(before.indexed()>0);
+    auto burst=fill(1);burst.vram=std::make_shared<std::vector<uint8_t>>(0x80000);
+    for(unsigned j=0;j<260;++j) {
+        unsigned at=0x400+j*128;auto& v=*burst.vram;
+        for(unsigned k=0;k<64;++k){uint16_t word=uint16_t(0x8000|((j+32*k)&0x7fff));v[at+2*k]=uint8_t(word>>8);v[at+2*k+1]=uint8_t(word);}
+        burst.shapes.push_back(sprite(2,2,5,at));
+    }
+    s.vdp1.passes.push_back(std::move(burst));s.shown=0;auto evicted=draw(r,s,dir+"/evicted-hidden");
+    check(evicted.fine==before.fine&&evicted.raw==before.raw&&evicted.indexed()>0);
+    palette(s,250,0x8c33);auto after_unrelated=draw(r,s,dir+"/evicted-unrelated");
+    check(after_unrelated.fine==before.fine);
+    palette(s,1,0x801f);auto cleared=draw(r,s,dir+"/evicted-relevant");
+    check(!cleared.indexed()&&cleared.raw==before.raw&&cleared.direct()==before.direct());
+    // Switch to invalid registers on both retained framebuffers.
+    s.vdp1.passes.push_back(art_bank(0,0));s.vdp1.passes.push_back(art_bank(1,6));
+    s.shown=0;auto valid_a=draw(r,s,dir+"/valid-a");s.shown=1;auto valid_b=draw(r,s,dir+"/valid-b");
+    check(valid_a.indexed()>0&&valid_b.indexed()>0);
+    set_reg(s,23,0xe6,0x10);auto invalid_b=draw(r,s,dir+"/invalid-b");s.shown=0;
+    auto invalid_a=draw(r,s,dir+"/invalid-a");check(!invalid_a.indexed()&&!invalid_b.indexed());
+    check(invalid_a.raw==valid_a.raw&&invalid_b.raw==valid_b.raw&&invalid_a.direct()==valid_a.direct()&&invalid_b.direct()==valid_b.direct());
+}
 int main(int argc,char** argv) {
     std::string dir=argc>1?argv[1]:"build/material-gpu-tests";std::filesystem::create_directories(dir);
     ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> c;D3D_FEATURE_LEVEL fl=D3D_FEATURE_LEVEL_11_0;
@@ -127,12 +185,28 @@ int main(int argc,char** argv) {
     // The actual reset shader leaves glyph coverage on *both* encoded types
     // of material clear, including the reserved 255 low byte.
     clear_shader(d.Get(),c.Get());
+    independent_palettes(d.Get(),c.Get(),dir);
     // Same-mode cache reinitialization on a new device/context.
     Material2dCache cache;auto p=art();auto st=state();auto pc=material2d::palette_context(st.regs,st.cram,st.height,true);
     cache.select(d.Get(),c.Get(),1,2);check(cache.prepare(p,pc)&&cache.view()&&cache.entries()==2);
+    const auto before_cache=cache.stats();palette(st,250,0x8777);
+    auto unrelated_pc=material2d::palette_context(st.regs,st.cram,st.height,true);
+    material2d::PaletteDependencies cached_deps;p=art();
+    check(cache.prepare(p,unrelated_pc,&cached_deps)&&cached_deps.count()==3&&cache.entries()==2);
+    check(cache.stats().uploads==before_cache.uploads&&cache.stats().indexed_hits==before_cache.indexed_hits+1);
+
     ComPtr<ID3D11Device> d2;ComPtr<ID3D11DeviceContext> c2;
     check(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&fl,1,D3D11_SDK_VERSION,&d2,nullptr,&c2)));
     cache.select(d2.Get(),c2.Get(),1,2);p=art();check(cache.prepare(p,pc)&&cache.view()&&cache.entries()==2);
+    // Renderer reopen is also a retained-marker/device lifetime boundary.
+    Renderer reopened;check(reopened.open(d.Get(),c.Get()));reopened.texture2d=1;auto old_state=state();
+    check(draw(reopened,old_state,dir+"/old-device").indexed()>0);
+    check(reopened.open(d2.Get(),c2.Get()));
+    auto reopened_blank=draw(reopened,old_state,dir+"/reopened-empty");
+    check(!reopened_blank.indexed()&&!reopened_blank.direct());
+    old_state.vdp1.passes.push_back(art());
+    check(draw(reopened,old_state,dir+"/reopened-new").indexed()>0);
+
     // Real D3D compositor and one-entry foreground cache. The test image crosses an 8x8 cell edge.
     auto fg=state();fg.vdp1.passes.clear();fg.vdp1.passes.push_back(fill());fg.width=16;fg.height=8;
     set_reg(fg,0x20,1);set_reg(fg,0x28,0x10);set_reg(fg,0x30,0xc000);set_reg(fg,0x40,2);

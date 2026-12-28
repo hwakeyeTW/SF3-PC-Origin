@@ -5,8 +5,10 @@
 #include <cstddef>
 #include <vector>
 #include <array>
+#include <bitset>
 
 namespace material2d {
+using PaletteDependencies = std::bitset<2048>; // physical RGB555 C-RAM word indices
 using Pixels = std::vector<uint32_t>; // packed RGBA8, transparent canonical zero
 constexpr uint32_t kMarked = 1u << 29;
 constexpr uint32_t kFineMark = 0x100;
@@ -29,12 +31,19 @@ struct IndexedColor {
     uint8_t priority=0,ratio=0;
     bool calc=false;
 };
-bool indexed_color(const PaletteContext&,uint16_t token,IndexedColor&);
+bool indexed_color(const PaletteContext&,uint16_t token,IndexedColor&,unsigned* physical_word=nullptr);
+// A live marker is safe across unrelated palette words, never across a
+// changed semantic register or an invalid context. Contexts here are full snapshots.
+bool dependencies_changed(const PaletteContext&,const PaletteContext&,const PaletteDependencies&);
 
 struct Key {
     uint32_t size = 0, mode = 0, bank = 0, algorithm = 0, factor = 0;
     std::vector<uint8_t> raw, lut;
+    // Successful indexed keys keep only referenced physical word values in
+    // palette.cram; unreferenced bytes are canonical zero. The register gate
+    // and exact texture bytes still participate in equality.
     PaletteContext palette;
+    PaletteDependencies dependencies;
     bool operator==(const Key&) const = default;
     size_t bytes() const { return sizeof(Key) + raw.size() + lut.size() + palette.cram.size(); }
     int w() const { return size & 0xFFFF; }

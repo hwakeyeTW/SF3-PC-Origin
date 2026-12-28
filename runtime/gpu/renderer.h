@@ -39,8 +39,8 @@ public:
     int h() const { return h_; }
     bool read(Frame& f);                        // the picture back, for a file
 private:
-    bool passes(Vdp1Stream& s, int scale, int side, bool palette_changed);
-    void clear_material_markers(int scale, bool indexed_only);
+    bool passes(Vdp1Stream& s, int scale, int side, unsigned palette_clear);
+    void clear_material_markers(int scale, bool indexed_only,unsigned fb_mask);
     template <class T> using Ptr = Microsoft::WRL::ComPtr<T>;
     bool buffer(Ptr<ID3D11Buffer>& b, Ptr<ID3D11ShaderResourceView>& v, uint32_t bytes, uint32_t stride);
     ID3D11Device* dev_ = nullptr;
@@ -54,7 +54,9 @@ private:
     Material2dCache material2d_;
     int material_mode_ = 0;
     material2d::PaletteContext palette_context_;
-    bool indexed_may_live_=false;
+    // Retained RGB markers outlive an atlas entry and a VDP1 pass. Keep a
+    // conservative live dependency union separately for each framebuffer.
+    material2d::PaletteDependencies palette_live_[2];
     uint64_t indexed_clears_=0;
     uint32_t shapes_n_ = 0, tiles_n_ = 0;
     int fb_scale_ = 0;
