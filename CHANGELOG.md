@@ -1,5 +1,13 @@
 # Fork 玩家變更紀錄
 
+## v1.0.1（尚未發布）
+
+整合 [Origin v1.12.2](https://github.com/Chienlin1014/SF3-PC-Origin/commit/6bcb246606f6eded77bd09b46930a413ee609d84) 的繁中翻譯修正：
+
+- 修正第一部與第二部部分對話顯示為錯誤台詞的問題，並校正地名、職業、武器名稱及說明用語。
+- 修正第一部與第三部亞斯比亞城書架顯示了其他書籍內容的問題，並調整幾處書籍用詞。
+- 從 v1.0.0 更新時，不需要重新轉換光碟或編譯已匯入的作品。
+
 ## v1.0.0
 
 本 Fork 整合 [Origin v1.12.0](https://github.com/Chienlin1014/SF3-PC-Origin/commit/88195a2c425196c0db83cdb9f98777ce469c8f6e)，採獨立版號。
