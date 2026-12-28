@@ -1,6 +1,6 @@
 # Fork 玩家變更紀錄
 
-## v1.0.1（尚未發布）
+## v1.0.1 — 2026-12-28
 
 整合 [Origin v1.12.2](https://github.com/Chienlin1014/SF3-PC-Origin/commit/6bcb246606f6eded77bd09b46930a413ee609d84) 的繁中翻譯修正：
 
