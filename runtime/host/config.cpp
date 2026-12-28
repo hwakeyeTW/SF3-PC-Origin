@@ -128,7 +128,8 @@ struct Num { const char* name; int Config::*v; int lo, hi; };
 static const Num kNums[] = {{"speed", &Config::speed, 100, 300}, {"enemy_speed", &Config::enemy_speed, 100, 300}, {"volume", &Config::volume, 0, 100}, {"window", &Config::window, 1, 8},
                             {"detail", &Config::detail, 0, 8}, {"wide", &Config::wide, 0, 1}, {"water", &Config::water, 0, 1}, {"smooth", &Config::smooth, 0, 1}, {"lang", &Config::lang, 0, 1}, {"ui", &Config::ui, 0, 1}, {"faces", &Config::faces, 0, 1}, {"bold", &Config::bold, 0, 1}, {"filter", &Config::filter, 0, 1}, {"texture", &Config::texture, 0, 2}, {"update_check", &Config::update_check, 0, 1}, {"deadzone", &Config::deadzone, 5, 90}};
 
-static const char* const kTexture2d[] = {"nearest", "scale2x", "mmpx", "easu", "easu_rcas_weak"};
+static const char* const kTexture2d[] = {"nearest", "scale2x", "mmpx", "easu", "easu_rcas_weak", "easu_rcas_medium", "easu_rcas_strong"};
+static_assert(std::size(kTexture2d)==material_filter::Count);
 static const char* const kScreenModes[] = {"crt", "fsr_easu", "fsr_easu_rcas_weak"};
 void config_load() {
     g_conf.texture2d = 0;
@@ -150,7 +151,7 @@ void config_load() {
         if (k == "update_skip") g_conf.update_skip = v;
         if (k == "texture2d") {
             g_conf.texture2d = 0;
-            for (int i = 0; i < 5; ++i) if (v == kTexture2d[i]) g_conf.texture2d = i;
+            for (int i = 0; i < material_filter::Count; ++i) if (v == kTexture2d[i]) g_conf.texture2d = i;
         }
         if (k == "screen_filter") screen = v;
         if (k == "tune") tune_set(v);
@@ -196,7 +197,7 @@ void config_save() {
     const int two = g_conf.texture2d;
     const int post = g_conf.screen_filter;
     std::fprintf(f, "texture2d=%s\nscreen_filter=%s\n",
-                 kTexture2d[two >= 0 && two <= 4 ? two : 0],
+                 kTexture2d[material_filter::active(two) ? two : material_filter::Original],
                  post >= 1 && post <= 3 ? kScreenModes[post - 1] : g_conf.filter ? "smooth" : "sharp");
     std::fprintf(f, "; keys are Windows virtual-key codes, pads are numbered as in config.h\n");
     for (int a = 0; a < ACT_COUNT; ++a) {

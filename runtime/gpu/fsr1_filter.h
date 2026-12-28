@@ -12,8 +12,10 @@ public:
     // Result is a borrowed scratch view, valid until next apply/open. For a
     // chained 2x+2x operation copy it into the caller's own intermediate first.
     // Failure invalidates the result instead of exposing stale scratch.
+    // RCAS is optional; its attenuation in stops is finite and nonnegative.
+    // Existing callers use the default weak (1.0 stop) sharpening.
     bool apply(ID3D11ShaderResourceView* source, UINT source_w, UINT source_h,
-               UINT dest_w, UINT dest_h, bool weak_rcas);
+               UINT dest_w, UINT dest_h, bool rcas, float rcas_stop=1.0f);
     static bool supports(UINT sw, UINT sh, UINT dw, UINT dh);
     bool available() const { return ready_; }
     ID3D11ShaderResourceView* result() const { return result_.Get(); }

@@ -8,7 +8,7 @@ void Material2dCache::clear() {
 }
 void Material2dCache::select(ID3D11Device* dev,ID3D11DeviceContext* ctx,int mode,int scale) {
     int factor=scale>=4?4:scale>=2?2:0;
-    mode=mode>=1&&mode<=4&&factor?mode:0;
+    mode=material_filter::active(mode)&&factor?mode:0;
     if(dev_!=dev || ctx_!=ctx) {
         clear();atlas_.Reset();view_.Reset();fsr_=Fsr1Filter{};fsr_tried_=false;
         dev_=dev;ctx_=ctx;mode_=-1;factor_=-1; // force atlas reinitialization even for same setting
@@ -56,7 +56,8 @@ bool Material2dCache::store(ID3D11Texture2D* target,const Key& k,const Rect& r,P
     if(!fsr_.available())return false;
     Ptr<ID3D11Texture2D> src;Ptr<ID3D11ShaderResourceView> input;
     if(!image(w,h,p.data(),src,input))return false;
-    if(!fsr_.apply(input.Get(),w,h,w*2,h*2,k.algorithm==4&&k.factor==2))return false;
+    const auto stop=material_filter::rcas_stop(k.algorithm);
+    if(!fsr_.apply(input.Get(),w,h,w*2,h*2,material_filter::sharpen_stage(k.algorithm,k.factor,2),stop))return false;
     w*=2;h*=2;
     if(k.factor==4) {
         // The common FSR result is borrowed and reused, so copy it before
@@ -64,7 +65,7 @@ bool Material2dCache::store(ID3D11Texture2D* target,const Key& k,const Rect& r,P
         Ptr<ID3D11Texture2D> mid;Ptr<ID3D11ShaderResourceView> mview;
         if(!image(w,h,nullptr,mid,mview))return false;
         ctx_->CopyResource(mid.Get(),fsr_.texture());
-        if(!fsr_.apply(mview.Get(),w,h,w*2,h*2,k.algorithm==4))return false;
+        if(!fsr_.apply(mview.Get(),w,h,w*2,h*2,material_filter::sharpen_stage(k.algorithm,k.factor,4),stop))return false;
         w*=2;h*=2;
     }
     if(w!=r.w||h!=r.h||!fsr_.texture())return false;

@@ -207,6 +207,8 @@ static std::wstring texture2d_name(int n) {
     case 2: return L"MMPX";
     case 3: return L"EASU";
     case 4: return T(L"EASU＋弱 RCAS");
+    case 5: return T(L"EASU＋中 RCAS");
+    case 6: return T(L"EASU＋強 RCAS");
     default: return T(L"原版");
     }
 }
@@ -373,7 +375,7 @@ static void main_change(int row, int d) {
     case M_FULL: set_fullscreen(!g_conf.fullscreen); break;
     case M_WINDOW: g_conf.window = std::clamp(g_conf.window + d, 1, 8); window_size(); break;
     case M_DETAIL: g_conf.detail = (g_conf.detail + 9 + d) % 9; break;
-    case M_TEXTURE2D: g_conf.texture2d = (g_conf.texture2d + 5 + d) % 5; break;
+    case M_TEXTURE2D: g_conf.texture2d = (g_conf.texture2d + material_filter::Count + d) % material_filter::Count; break;
     case M_TEXTURE: g_conf.texture = (g_conf.texture + 3 + d) % 3; break;
     case M_FILTER: screen_choose((screen_choice() + 5 + d) % 5); break;
     case M_WIDE: wide_toggle(); break;
@@ -660,7 +662,8 @@ static void bar_fill(HMENU m, int which) {
         for (int v = 0; v <= 8; v = v < 4 ? v + 1 : v + 2) add(ID_DETAIL + v, T(L"內部解析度：") + detail_name(v), g_conf.detail == v, true);
         line();
         {
-            const int ids[] = {ID_TEXTURE2D, ID_TEXTURE2D + 1, ID_TEXTURE2D + 2, ID_TEXTURE2D + 3, ID_TEXTURE2D + 4};
+            int ids[material_filter::Count];
+            for (int n = 0; n < material_filter::Count; ++n) ids[n] = ID_TEXTURE2D + n;
             filter_group(T(L"2D 素材濾鏡"), texture2d_name, g_conf.texture2d, ids);
         }
         {
@@ -772,7 +775,7 @@ static void bar_command(int id) {
 #endif
     if (id >= ID_DETAIL && id <= ID_DETAIL + 8) g_conf.detail = id - ID_DETAIL;
     else if (id >= ID_TEXTURE && id <= ID_TEXTURE + 2) g_conf.texture = id - ID_TEXTURE;
-    else if (id >= ID_TEXTURE2D && id <= ID_TEXTURE2D + 4) g_conf.texture2d = id - ID_TEXTURE2D;
+    else if (id >= ID_TEXTURE2D && id < ID_TEXTURE2D + material_filter::Count) g_conf.texture2d = id - ID_TEXTURE2D;
     else if (id >= ID_SCREEN_EFFECT + 2 && id <= ID_SCREEN_EFFECT + 4) screen_choose(id - ID_SCREEN_EFFECT);
     else     if (id >= ID_SPEED && id <= ID_SPEED + 300) {
         int v = id - ID_SPEED;

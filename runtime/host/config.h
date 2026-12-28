@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "../include/material_filter_modes.h"
 
 enum Action {
     ACT_UP, ACT_DOWN, ACT_LEFT, ACT_RIGHT, ACT_A, ACT_B, ACT_C, ACT_X, ACT_Y, ACT_Z, ACT_L, ACT_R, ACT_START,
@@ -43,7 +44,7 @@ struct Config {
     std::string font = "Microsoft JhengHei";      // of the translation; empty: pixel characters like the original's
     int bold = 0;                   // that font a little heavier
     int texture = 0;                // of 3D models: 0 dot by dot as the original, 1 smooth, 2 redrawn finer
-    int texture2d = 0;              // 0 original, 1 Scale2x, 2 MMPX, 3 EASU, 4 EASU + weak RCAS
+    int texture2d = material_filter::Original; // stable 2D selector IDs, 0..6
     int filter = 1;                 // legacy final scaler / fallback: 0 sharp dots, 1 smooth
     int screen_filter = 0;          // 0 legacy scaler, 1 CRT, 2 EASU, 3 EASU + weak RCAS
     int update_check = 0;           // look for a newer version when the first window opens

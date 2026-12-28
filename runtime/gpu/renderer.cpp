@@ -114,7 +114,7 @@ bool Renderer::passes(Vdp1Stream& s, int scale, int side,unsigned palette_clear)
         }
         fb_scale_ = scale;
     }
-    const int material_mode = scale>=2 && texture2d>=1 && texture2d<=4 ? texture2d : 0;
+    const int material_mode = scale>=2 && material_filter::active(texture2d) ? texture2d : 0;
     if(fresh)palette_live_[0].reset(),palette_live_[1].reset();
     else if(material_mode_!=material_mode) {
         clear_material_markers(scale,false,3);palette_live_[0].reset();palette_live_[1].reset();
@@ -216,7 +216,7 @@ bool Renderer::passes(Vdp1Stream& s, int scale, int side,unsigned palette_clear)
 bool Renderer::draw(VideoState& s, int scale, int left, int right, int hide) {
     int w = (left + s.width + right) * scale, h = s.height * scale;
     auto palette=material2d::palette_context(s.regs,s.cram,s.height,
-        s.own_sprites&&scale>=2&&texture2d>=1&&texture2d<=4);
+        s.own_sprites&&scale>=2&&material_filter::active(texture2d));
     unsigned palette_clear=0;
     if(palette!=palette_context_)for(unsigned i=0;i<2;++i)
         if(material2d::dependencies_changed(palette_context_,palette,palette_live_[i]))palette_clear|=1u<<i;

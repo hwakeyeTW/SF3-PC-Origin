@@ -223,9 +223,9 @@ static void filter_settings() {
     load("filter=0\ntexture=2\n");
     check("old sharp preserved", g_conf.filter, 0); check("old 3D preserved", g_conf.texture, 2);
     check("old 2D original", g_conf.texture2d, 0); check("old post legacy", g_conf.screen_filter, 0);
-    const char* two[] = {"nearest", "scale2x", "mmpx", "easu", "easu_rcas_weak"};
+    const char* two[] = {"nearest", "scale2x", "mmpx", "easu", "easu_rcas_weak", "easu_rcas_medium", "easu_rcas_strong"};
     const char* post[] = {"sharp", "smooth", "crt", "fsr_easu", "fsr_easu_rcas_weak"};
-    for (int m = 0; m < 5; ++m) for (int n = 0; n < 5; ++n) {
+    for (int m = 0; m < 7; ++m) for (int n = 0; n < 5; ++n) {
         load(std::string("texture2d=") + two[m] + "\nscreen_filter=" + post[n] + "\nfilter=0\ntexture=1\nvolume=27\n");
         check("2D token", g_conf.texture2d, m);
         check("post token", g_conf.screen_filter, n < 2 ? 0 : n - 1);
@@ -252,6 +252,13 @@ static void filter_settings() {
     config_load();
     check("missing 2D resets", g_conf.texture2d, 0);
     check("missing post resets", g_conf.screen_filter, 0);
+    for (int invalid : {-1, 7, 99}) {
+        g_conf.texture2d = invalid;
+        config_save();
+        check("invalid 2D save safe original", file().find("texture2d=nearest\n") != std::string::npos, 1);
+        g_conf = Config(); config_load();
+        check("invalid 2D saved readback", g_conf.texture2d, 0);
+    }
 }
 int main() {
     parser(); xbox(); known(); names(); unknown(); guide(); settings(); filter_settings();

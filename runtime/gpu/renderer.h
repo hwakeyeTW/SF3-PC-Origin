@@ -28,7 +28,7 @@ class Renderer {
 public:
     bool water = true;                          // ships' bottoms under the sea
     std::string font;                           // of the translation's letters, in UTF-8; empty: the pixel characters in VDP1's memory
-    int texture2d = 0;                         // 2D materials: Original, Scale2x, MMPX, EASU, EASU+RCAS
+    int texture2d = material_filter::Original;  // stable 2D selector IDs from material_filter_modes.h
     bool material_probe(const VideoState& s, const char* path); // opt-in headless material QA
     int texture = 0;                            // of 3D models: 0 dot by dot, 1 smooth, 2 redrawn finer
     bool bold = false;                          // all of them heavy, not only those the game wants so

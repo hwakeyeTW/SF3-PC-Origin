@@ -1,6 +1,7 @@
 // Source-only 2D material decode and integer upscalers. No game-specific identity.
 #pragma once
 #include "vdp1.h"
+#include "../include/material_filter_modes.h"
 #include <cstdint>
 #include <cstddef>
 #include <vector>

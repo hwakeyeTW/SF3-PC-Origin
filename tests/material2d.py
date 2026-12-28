@@ -19,6 +19,11 @@ def main():
            '/Fo:%s\\ /Fe:%s/test.exe') % (build.VARS[0], out.as_posix(), out.as_posix())
     subprocess.check_call(cmd, shell=True)
     subprocess.check_call([str(out / 'test.exe')])
+    cmd = ('call "%s" >nul 2>nul && cl /nologo /EHsc /std:c++20 /O2 /utf-8 /MT '
+           'tests/material_rcas_modes_tests.cpp runtime/gpu/material2d_core.cpp '
+           '/Fo:%s\\ /Fe:%s/rcas-test.exe') % (build.VARS[0], out.as_posix(), out.as_posix())
+    subprocess.check_call(cmd, shell=True)
+    subprocess.check_call([str(out / 'rcas-test.exe')])
 
 
 if __name__ == '__main__':

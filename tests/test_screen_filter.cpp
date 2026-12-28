@@ -5,6 +5,7 @@
 #include <dxgi.h>
 #include <wrl/client.h>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -122,6 +123,20 @@ public:
         D3D11_TEXTURE2D_DESC d{};reference.texture()->GetDesc(&d);check(d.Width==src.s.w*4&&d.Height==src.s.h*4,"cascade dims wrong");
         auto p=read(reference.texture());check(std::all_of(p.begin(),p.end(),[](uint32_t x){return x>>24==255;}),"shared opaque alpha failed");
         check(!reference.apply(src.srv.Get(),src.s.w+1,src.s.h,src.s.w*2,src.s.h*2,false)&&!reference.result(),"source dimensions not validated");
+        Size dest{src.s.w*2,src.s.h*2};
+        auto weak=direct(src,dest,true); // unchanged whole-screen call contract
+        const auto explicit_rcas=[&](float stop) {
+            check(reference.apply(src.srv.Get(),src.s.w,src.s.h,dest.w,dest.h,true,stop),"explicit RCAS stop rejected");
+            return read(reference.texture());
+        };
+        check(weak==explicit_rcas(1.0f),"default sharpening no longer weak");
+        auto medium=explicit_rcas(0.5f),strong=explicit_rcas(0.2f);
+        check(changes(weak,medium)&&changes(weak,strong)&&changes(medium,strong),"RCAS strengths were not distinct");
+        for(float stop:{-0.2f,std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity()}) {
+            (void)explicit_rcas(1.0f);
+            check(!reference.apply(src.srv.Get(),src.s.w,src.s.h,dest.w,dest.h,true,stop)&&
+                  !reference.result()&&!reference.texture(),"invalid RCAS stop accepted or stale output exposed");
+        }
         std::puts("PASS shared service invalid-result clearing, source dimension, no alias, caller-owned 2x+2x cascade/opaque result");
     }
     void cleared() { ctx->ClearState(); }

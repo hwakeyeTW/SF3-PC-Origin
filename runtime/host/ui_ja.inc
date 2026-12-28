@@ -506,6 +506,8 @@
 {L"未啟用：暫不可用", L"無効：利用できない"},
 {L"尺寸（裁切前）：", L"サイズ（切り取り前）："},
 {L"EASU＋弱 RCAS", L"EASU＋弱い RCAS"},
+{L"EASU＋中 RCAS", L"EASU＋中程度の RCAS"},
+{L"EASU＋強 RCAS", L"EASU＋強い RCAS"},
 {L"CRT 掃描線", L"CRT 走査線"},
 {L"FSR1＋弱 RCAS", L"FSR1＋弱い RCAS"},
 {L"全畫面濾鏡：EASU 已啟用", L"画面全体フィルター：EASU 有効"},

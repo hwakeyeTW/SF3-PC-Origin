@@ -59,9 +59,10 @@ void Fsr1Filter::dispatch(ID3D11ComputeShader* shader,ID3D11ShaderResourceView* 
     ctx_->CSSetShaderResources(0,1,&ns);
     ctx_->CSSetShader(nullptr,nullptr,0);
 }
-bool Fsr1Filter::apply(ID3D11ShaderResourceView* source,UINT sw,UINT sh,UINT dw,UINT dh,bool weak_rcas) {
+bool Fsr1Filter::apply(ID3D11ShaderResourceView* source,UINT sw,UINT sh,UINT dw,UINT dh,bool rcas,float rcas_stop) {
     result_.Reset(); result_tex_.Reset();
-    if (!ready_ || !source || !supports(sw,sh,dw,dh)) return false;
+    if (!ready_ || !source || !supports(sw,sh,dw,dh) ||
+        (rcas && (!std::isfinite(rcas_stop) || rcas_stop<0.0f))) return false;
     D3D11_SHADER_RESOURCE_VIEW_DESC view{}; source->GetDesc(&view);
     if (view.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || view.Texture2D.MostDetailedMip!=0 ||
         (view.Format!=DXGI_FORMAT_R8G8B8A8_UNORM && view.Format!=DXGI_FORMAT_B8G8R8X8_UNORM && view.Format!=DXGI_FORMAT_B8G8R8A8_UNORM)) return false;
@@ -71,13 +72,13 @@ bool Fsr1Filter::apply(ID3D11ShaderResourceView* source,UINT sw,UINT sh,UINT dw,
     D3D11_TEXTURE2D_DESC d{}; input->GetDesc(&d);
     if (input_dev.Get()!=dev_.Get() || d.Width!=sw || d.Height!=sh || d.SampleDesc.Count!=1 || d.ArraySize!=1 ||
         input.Get()==scaled_.tex.Get() || input.Get()==sharp_.tex.Get()) return false;
-    if (!target(scaled_,dw,dh) || (weak_rcas && !target(sharp_,dw,dh))) return false;
+    if (!target(scaled_,dw,dh) || (rcas && !target(sharp_,dw,dh))) return false;
     Constants c{};
     FsrEasuCon(c.c0,c.c1,c.c2,c.c3,float(sw),float(sh),float(sw),float(sh),float(dw),float(dh));
     dispatch(easu_.Get(),source,scaled_,&c);
     Image* out=&scaled_;
-    if (weak_rcas) {
-        c={}; FsrRcasCon(c.c0,1.0f); // weak sharpening: exactly once, after EASU
+    if (rcas) {
+        c={}; FsrRcasCon(c.c0,rcas_stop); // exactly once, after EASU
         dispatch(rcas_.Get(),scaled_.srv.Get(),sharp_,&c); out=&sharp_;
     }
     if (FAILED(dev_->GetDeviceRemovedReason())) return false;

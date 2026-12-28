@@ -148,6 +148,69 @@ static void independent_palettes(ID3D11Device* d,ID3D11DeviceContext* c,const st
     auto invalid_a=draw(r,s,dir+"/invalid-a");check(!invalid_a.indexed()&&!invalid_b.indexed());
     check(invalid_a.raw==valid_a.raw&&invalid_b.raw==valid_b.raw&&invalid_a.direct()==valid_a.direct()&&invalid_b.direct()==valid_b.direct());
 }
+// Independent strength regression: use the real cache, isolated textures and the
+// same D3D11 shared service, with a separately explicit 2x/4x schedule.
+static void material_rcas_strengths(ID3D11Device* d,ID3D11DeviceContext* c,const std::string& dir) {
+    auto pixels=[&](ID3D11Texture2D* tex,int x,int y,int w,int h) {
+        D3D11_TEXTURE2D_DESC desc{UINT(w),UINT(h),1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{1,0},
+            D3D11_USAGE_STAGING,0,D3D11_CPU_ACCESS_READ,0};
+        ComPtr<ID3D11Texture2D> read;check(SUCCEEDED(d->CreateTexture2D(&desc,nullptr,&read)));
+        D3D11_BOX box{UINT(x),UINT(y),0,UINT(x+w),UINT(y+h),1};
+        c->CopySubresourceRegion(read.Get(),0,0,0,0,tex,0,&box);
+        D3D11_MAPPED_SUBRESOURCE map{};check(SUCCEEDED(c->Map(read.Get(),0,D3D11_MAP_READ,0,&map)));
+        material2d::Pixels p(size_t(w)*h);
+        for(int yy=0;yy<h;++yy) {
+            auto* row=reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(map.pData)+yy*map.RowPitch);
+            std::copy_n(row,w,p.begin()+size_t(yy)*w);
+        }
+        c->Unmap(read.Get(),0);return p;
+    };
+    auto input=[&](int w,int h,const uint32_t* p,ComPtr<ID3D11Texture2D>& t,ComPtr<ID3D11ShaderResourceView>& s) {
+        D3D11_TEXTURE2D_DESC desc{UINT(w),UINT(h),1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{1,0},
+            D3D11_USAGE_DEFAULT,D3D11_BIND_SHADER_RESOURCE,0,0};
+        D3D11_SUBRESOURCE_DATA data{p,UINT(w*4),0};
+        check(SUCCEEDED(d->CreateTexture2D(&desc,p?&data:nullptr,&t)));
+        check(SUCCEEDED(d->CreateShaderResourceView(t.Get(),nullptr,&s)));
+    };
+    auto s=state();auto pc=material2d::palette_context(s.regs,s.cram,s.height,true);
+    Fsr1Filter ref;check(ref.open(d,c));Material2dCache cache;
+    for(int factor:{2,4}){
+        material2d::Pixels old[2];
+        Renderer baseline,filtered;check(baseline.open(d,c)&&filtered.open(d,c));
+        auto a=state();auto original=draw(baseline,a,dir+"/rcas-original-"+std::to_string(factor),factor);
+        for(int mode:{4,5,6}) {
+            const float stop=mode==4?1.f:mode==5?.5f:.2f;
+            cache.select(d,c,mode,factor);check(cache.entries()==0);
+            auto pass=art();check(cache.prepare(pass,pc)&&cache.entries()==2);
+            ComPtr<ID3D11Resource> resource;cache.view()->GetResource(&resource);
+            ComPtr<ID3D11Texture2D> atlas;check(SUCCEEDED(resource.As(&atlas)));
+            // art() starts with a fill; the remaining two shapes are known
+            // indexed and direct RGB555 draws from the same synthetic image.
+            for(int i=1;i<=2;++i) {
+                auto& shape=pass.shapes[i];material2d::Key key;material2d::Pixels native;
+                check(material2d::make_key(shape,*pass.vram,mode,factor,key,&pc)&&material2d::decode(key,native));
+                check(material2d::extend_opaque(native,key.w(),key.h()));
+                int w=key.w(),h=key.h();
+                ComPtr<ID3D11Texture2D> src,mid;ComPtr<ID3D11ShaderResourceView> sv,mv;
+                input(w,h,native.data(),src,sv);
+                check(ref.apply(sv.Get(),w,h,w*2,h*2,factor==2,stop));
+                if(factor==4){
+                    input(w*2,h*2,nullptr,mid,mv);c->CopyResource(mid.Get(),ref.texture());
+                    check(ref.apply(mv.Get(),w*2,h*2,w*4,h*4,true,stop));
+                }
+                auto observed=pixels(atlas.Get(),int(shape.sink[0]),int(shape.sink[1]),w*factor,h*factor);
+                check(observed==pixels(ref.texture(),0,0,w*factor,h*factor));
+                if(mode>4)check(observed!=old[i-1]); // distinct on this fixture
+                old[i-1]=std::move(observed);
+            }
+            const auto stats=cache.stats();pass=art();check(cache.prepare(pass,pc)&&cache.entries()==2&&cache.stats().hits==stats.hits+2);
+            auto b=state();filtered.texture2d=mode;
+            auto result=draw(filtered,b,dir+"/rcas-"+std::to_string(mode)+"-"+std::to_string(factor),factor);
+            check(result.indexed()>0&&result.direct()>0);
+            changed_only_at_markers(original,result,factor);
+        }
+    }
+}
 int main(int argc,char** argv) {
     std::string dir=argc>1?argv[1]:"build/material-gpu-tests";std::filesystem::create_directories(dir);
     ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> c;D3D_FEATURE_LEVEL fl=D3D_FEATURE_LEVEL_11_0;
@@ -231,5 +294,6 @@ int main(int argc,char** argv) {
     set_reg(fg,7,0x70,1);check(frame(fr,fg)==frame(fo,fg)); // non-uniform source: no stale active image
     set_reg(fg,7,0x70,0);fr.texture2d=0;check(frame(fr,fg)==frame(fo,fg)); // selected Original
 
+    material_rcas_strengths(d.Get(),c.Get(),dir);
     std::printf("Synthetic renderer/lifecycle checks PASS %d\n",checks);
 }

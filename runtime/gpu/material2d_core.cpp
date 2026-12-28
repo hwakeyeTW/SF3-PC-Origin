@@ -58,7 +58,7 @@ bool eligible(const Vdp1Shape& s, int scale) {
     return true;
 }
 bool make_key(const Vdp1Shape& s,const std::vector<uint8_t>& vram,int algorithm,int factor,Key& k,const PaletteContext* palette) {
-    if(!eligible(s,factor) || vram.size()!=0x80000 || algorithm<1 || algorithm>4 || (factor!=2&&factor!=4)) return false;
+    if(!eligible(s,factor) || vram.size()!=0x80000 || !material_filter::active(algorithm) || (factor!=2&&factor!=4)) return false;
     unsigned w=s.size&0xFFFF,h=s.size>>16,format=s.mode>>3&7;
     if(w>504||h>255||w*factor>kAtlas||h*factor>kAtlas) return false;
     k={};k.size=s.size;k.mode=s.mode&0x0070FFFFu;k.algorithm=algorithm;k.factor=factor;
