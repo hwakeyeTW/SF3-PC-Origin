@@ -254,7 +254,7 @@ static std::wstring screen_status_size() {
     wchar_t size[120];
     swprintf(size, std::size(size), L"%u×%u → %u×%u  (%.2f× / %.2f×)", a.source_w, a.source_h,
              a.target_w, a.target_h, double(a.target_w)/a.source_w, double(a.target_h)/a.source_h);
-    return std::wstring(T(L"目前畫面：")) + size;
+    return std::wstring(T(L"尺寸（裁切前）：")) + size;
 }
 static std::wstring times(int percent) { wchar_t s[32]; swprintf(s, 32, L"%d.%02d×", percent / 100, percent % 100); return s; }
 
