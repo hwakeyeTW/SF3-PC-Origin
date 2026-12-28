@@ -168,6 +168,7 @@ static bool render(VideoState& s, bool again = false) {     // again: the same p
     if (!scale) scale = (h + s.height - 1) / s.height;
     scale = std::clamp(scale, 1, 8);
     g_renderer.font = g_conf.font; g_renderer.bold = g_conf.bold;
+    g_renderer.texture2d = g_conf.texture2d;
     static int was_scale, was_wide, was_water;
     if (again && (scale != was_scale || (g_conf.wide == was_wide && g_conf.water == was_water))) return true;   // finer shapes need the game to draw them again
     was_scale = scale; was_wide = g_conf.wide; was_water = g_conf.water;
@@ -190,7 +191,7 @@ static HMENU g_bar;                             // the menu bar; a full screen g
 
 // ---- the menu ----------------------------------------------------------------------------------------
 enum Page { P_MAIN, P_KEYS, P_TUNE, P_UNIT };
-enum MainRow { M_BACK, M_QSAVE, M_QLOAD, M_SPEED_ON, M_SPEED, M_ENEMY, M_SMOOTH, M_VOLUME, M_FULL, M_LANG, M_FONT, M_WINDOW, M_WIDE, M_DETAIL, M_TEXTURE, M_FILTER, M_WATER, M_DEAD, M_TUNE, M_KEYS, M_QUIT, M_ROWS };
+enum MainRow { M_BACK, M_QSAVE, M_QLOAD, M_SPEED_ON, M_SPEED, M_ENEMY, M_SMOOTH, M_VOLUME, M_FULL, M_LANG, M_FONT, M_WINDOW, M_WIDE, M_DETAIL, M_TEXTURE2D, M_TEXTURE, M_FILTER, M_WATER, M_DEAD, M_TUNE, M_KEYS, M_QUIT, M_ROWS };
 static Page g_page;
 static int g_row;
 static int page_rows() { return g_page == P_MAIN ? (int)M_ROWS : g_page == P_TUNE ? (int)T_ROWS : (int)U_ROWS; }
@@ -202,6 +203,29 @@ static std::wstring g_status;                   // the bottom line: the GPU, the
 void osd(const std::wstring& s) { g_osd = s; g_osd_until = GetTickCount64() + 1500; }
 static std::wstring detail_name(int n) { wchar_t s[64]; if (!n) return T(L"自動（配合視窗）"); swprintf(s, 64, n == 1 ? T(L"原始 1×") : L"%d×", n); return s; }
 static std::wstring texture_name(int n) { return n == 2 ? T(L"智慧放大") : n ? T(L"平滑") : T(L"原版"); }
+static std::wstring texture2d_name(int n) {
+    switch (n) {
+    case 1: return L"Scale2x";
+    case 2: return L"MMPX";
+    case 3: return L"EASU";
+    case 4: return T(L"EASU＋弱 RCAS");
+    default: return T(L"原版");
+    }
+}
+static int screen_choice() { return g_conf.screen_filter ? g_conf.screen_filter + 1 : g_conf.filter; }
+static void screen_choose(int n) {
+    if (n <= 1) { g_conf.filter = n; g_conf.screen_filter = 0; }
+    else if (n <= 4) g_conf.screen_filter = n - 1;  // keep the old scaler for fallback
+}
+static std::wstring screen_name(int n) {
+    switch (n) {
+    case 1: return T(L"柔化");
+    case 2: return T(L"CRT 掃描線");
+    case 3: return L"FSR1 EASU";
+    case 4: return T(L"FSR1＋弱 RCAS");
+    default: return T(L"清晰點陣");
+    }
+}
 static std::wstring times(int percent) { wchar_t s[32]; swprintf(s, 32, L"%d.%02d×", percent / 100, percent % 100); return s; }
 
 static void window_size();
@@ -319,8 +343,9 @@ static void main_change(int row, int d) {
     case M_FULL: set_fullscreen(!g_conf.fullscreen); break;
     case M_WINDOW: g_conf.window = std::clamp(g_conf.window + d, 1, 8); window_size(); break;
     case M_DETAIL: g_conf.detail = (g_conf.detail + 9 + d) % 9; break;
+    case M_TEXTURE2D: g_conf.texture2d = (g_conf.texture2d + 5 + d) % 5; break;
     case M_TEXTURE: g_conf.texture = (g_conf.texture + 3 + d) % 3; break;
-    case M_FILTER: g_conf.filter ^= 1; break;
+    case M_FILTER: screen_choose((screen_choice() + 5 + d) % 5); break;
     case M_WIDE: wide_toggle(); break;
     case M_LANG: lang_set(!g_conf.lang); break;
     case M_FONT: font_step(d); break;
@@ -341,18 +366,19 @@ static std::wstring main_value(int row) {
     case M_WINDOW: swprintf(s, 64, L"%d × %d", window_w(g_conf.window), 240 * g_conf.window); break;
     case M_WIDE: return g_conf.wide ? L"16:9" : T(L"4:3（原版）");
     case M_DETAIL: return detail_name(g_conf.detail);
+    case M_TEXTURE2D: return texture2d_name(g_conf.texture2d);
     case M_TEXTURE: return texture_name(g_conf.texture);
     case M_LANG: return !lang_there() ? T(L"日文（找不到 lang 資料夾）") : g_conf.lang ? T(L"繁體中文") : T(L"日文（原版）");
     case M_FONT: return font_name(g_conf.font);
     case M_SMOOTH: return g_conf.smooth ? T(L"開") : T(L"關（原版）");
     case M_WATER: return g_conf.water ? T(L"開") : T(L"關（原版畫法）");
-    case M_FILTER: return g_conf.filter ? T(L"柔化") : T(L"清晰點陣");
+    case M_FILTER: return screen_name(screen_choice());
     case M_DEAD: swprintf(s, 64, L"%d%%", g_conf.deadzone); break;
     }
     return s;
 }
-static const wchar_t* const kMainName[M_ROWS] = {L"繼續遊戲", L"即時存檔", L"即時讀檔", L"倍速（移動、對話、戰場）", L"倍速數值", L"敵方回合加速", L"減少停頓", L"音量", L"全螢幕", L"語言", L"中文字型", L"視窗大小", L"畫面比例", L"內部解析度", L"貼圖（3D 模型）",
-                                                 L"畫面濾鏡", L"水面修正（船底沉入水中）", L"搖桿推多少才動", L"數值與難度…", L"按鍵設定…", L"結束遊戲"};
+static const wchar_t* const kMainName[M_ROWS] = {L"繼續遊戲", L"即時存檔", L"即時讀檔", L"倍速（移動、對話、戰場）", L"倍速數值", L"敵方回合加速", L"減少停頓", L"音量", L"全螢幕", L"語言", L"中文字型", L"視窗大小", L"畫面比例", L"內部解析度", L"2D 素材濾鏡", L"貼圖（3D 模型）",
+                                                 L"全畫面後處理", L"水面修正（船底沉入水中）", L"搖桿推多少才動", L"數值與難度…", L"按鍵設定…", L"結束遊戲"};
 
 static PadConf* g_new_pad;                      // the one the note was about, until another is used
 static void guide_open();
@@ -483,7 +509,7 @@ static void draw_menu(float w, float h) {
 // ---- the menu bar ------------------------------------------------------------------------------------------
 // Everything a mouse can reach at the top of the window, with the keys that do the same beside it.
 enum { ID_MENU = 100, ID_SHOT, ID_SHOTS, ID_DISC, ID_QUIT, ID_SPEED_KEY, ID_FULL, ID_SMOOTH, ID_SHARP, ID_WIDE, ID_NARROW, ID_WATER, ID_SMOOTH_CPU, ID_FACES, ID_TITLES, ID_JAPANESE, ID_CHINESE, ID_BOLD, ID_FONT_OTHER, ID_KEYS, ID_KEYS_DEFAULT, ID_TUNE, ID_PARTY, ID_KEEP, ID_GROWTH, ID_FIX, ID_BACKUPS, ID_QSAVE, ID_QLOAD, ID_QLAST, ID_NONE, ID_BLOOD, ID_UI_CHINESE, ID_UI_JAPANESE, ID_GUIDE,
-       ID_SPEED = 1000, ID_WINDOW = 2000, ID_VOLUME = 3000, ID_DEAD = 4000, ID_DETAIL = 5000, ID_FONT = 900, ID_EXP = 6000, ID_GOLD = 7000, ID_FRIENDS = 8000, ID_ENEMY = 9000, ID_SKILL = 10000, ID_TEXTURE = 11000, ID_IMPORTED = 8100 };
+       ID_SPEED = 1000, ID_WINDOW = 2000, ID_VOLUME = 3000, ID_DEAD = 4000, ID_DETAIL = 5000, ID_FONT = 900, ID_EXP = 6000, ID_GOLD = 7000, ID_FRIENDS = 8000, ID_ENEMY = 9000, ID_SKILL = 10000, ID_TEXTURE = 11000, ID_IMPORTED = 8100, ID_TEXTURE2D = 12000, ID_SCREEN_EFFECT = 13000 };
 static const PadConf* g_pad_used = &g_conf.xbox;     // the kind of controller whose names the menus and notes give
 static std::vector<PadConf*> g_pads_here;       // the kinds that are connected
 static std::wstring keys_of(int action) {
@@ -516,6 +542,19 @@ static void bar_fill(HMENU m, int which) {
         InsertMenuItemW(m, (UINT)GetMenuItemCount(m), TRUE, &i);
     };
     auto line = [&] { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); };
+    auto filter_group = [&](const wchar_t* title, const auto& name, int selected, const int (&ids)[5]) {
+        HMENU sub = CreatePopupMenu();
+        if (!sub) return;
+        for (int n = 0; n < 5; ++n) {
+            std::wstring label = name(n);
+            MENUITEMINFOW i{sizeof i, MIIM_ID | MIIM_STRING | MIIM_STATE | MIIM_FTYPE};
+            i.fType = MFT_RADIOCHECK;
+            i.fState = selected == n ? MFS_CHECKED : 0;
+            i.wID = (UINT)ids[n]; i.dwTypeData = (LPWSTR)label.c_str();
+            InsertMenuItemW(sub, (UINT)n, TRUE, &i);
+        }
+        if (!AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, title)) DestroyMenu(sub);
+    };
     wchar_t s[128];
     switch (which) {
     case 0:
@@ -585,10 +624,16 @@ static void bar_fill(HMENU m, int which) {
         line();
         for (int v = 0; v <= 8; v = v < 4 ? v + 1 : v + 2) add(ID_DETAIL + v, T(L"內部解析度：") + detail_name(v), g_conf.detail == v, true);
         line();
+        {
+            const int ids[] = {ID_TEXTURE2D, ID_TEXTURE2D + 1, ID_TEXTURE2D + 2, ID_TEXTURE2D + 3, ID_TEXTURE2D + 4};
+            filter_group(T(L"2D 素材濾鏡"), texture2d_name, g_conf.texture2d, ids);
+        }
         for (int v = 0; v < 3; ++v) add(ID_TEXTURE + v, T(L"3D 模型貼圖：") + texture_name(v), g_conf.texture == v, true);
         line();
-        add(ID_SMOOTH, T(L"濾鏡：柔化"), g_conf.filter == 1, true);
-        add(ID_SHARP, T(L"濾鏡：清晰點陣"), g_conf.filter == 0, true);
+        {
+            const int ids[] = {ID_SHARP, ID_SMOOTH, ID_SCREEN_EFFECT + 2, ID_SCREEN_EFFECT + 3, ID_SCREEN_EFFECT + 4};
+            filter_group(T(L"全畫面後處理"), screen_name, screen_choice(), ids);
+        }
         line();
         add(ID_WATER, T(L"水面修正（船底沉入水中）"), g_conf.water == 1);
         if (faces_there()) add(ID_FACES, T(L"光轉頭像用特典光碟重繪版"), g_conf.faces == 1);
@@ -688,6 +733,8 @@ static void bar_command(int id) {
 #endif
     if (id >= ID_DETAIL && id <= ID_DETAIL + 8) g_conf.detail = id - ID_DETAIL;
     else if (id >= ID_TEXTURE && id <= ID_TEXTURE + 2) g_conf.texture = id - ID_TEXTURE;
+    else if (id >= ID_TEXTURE2D && id <= ID_TEXTURE2D + 4) g_conf.texture2d = id - ID_TEXTURE2D;
+    else if (id >= ID_SCREEN_EFFECT + 2 && id <= ID_SCREEN_EFFECT + 4) screen_choose(id - ID_SCREEN_EFFECT);
     else     if (id >= ID_SPEED && id <= ID_SPEED + 300) {
         int v = id - ID_SPEED;
         g_conf.speed_on = v > 100;
@@ -731,8 +778,8 @@ static void bar_command(int id) {
 #endif
     case ID_SPEED_KEY: speed_toggle(); break;
     case ID_FULL: set_fullscreen(!g_conf.fullscreen); break;
-    case ID_SMOOTH: g_conf.filter = 1; break;
-    case ID_SHARP: g_conf.filter = 0; break;
+    case ID_SMOOTH: screen_choose(1); break;
+    case ID_SHARP: screen_choose(0); break;
     case ID_WIDE: if (!g_conf.wide) wide_toggle(); break;
     case ID_NARROW: if (g_conf.wide) wide_toggle(); break;
     case ID_JAPANESE: case ID_CHINESE: lang_set(id == ID_CHINESE); break;

@@ -210,8 +210,51 @@ static void parser() {
     }
     std::printf("%d HID devices, reports parsed as %d of them\n", devices, tried);
 }
+static void filter_settings() {
+    auto load = [](const std::string& text) {
+        { std::ofstream f(exe_dir() + "settings.ini"); f << text; }
+        g_conf = Config();
+        config_load();
+    };
+    load("");
+    check("new material defaults original", g_conf.texture2d, 0);
+    check("new screen defaults legacy", g_conf.screen_filter, 0);
+    check("new screen default soft", g_conf.filter, 1);
+    load("filter=0\ntexture=2\n");
+    check("old sharp preserved", g_conf.filter, 0); check("old 3D preserved", g_conf.texture, 2);
+    check("old 2D original", g_conf.texture2d, 0); check("old post legacy", g_conf.screen_filter, 0);
+    const char* two[] = {"nearest", "scale2x", "mmpx", "easu", "easu_rcas_weak"};
+    const char* post[] = {"sharp", "smooth", "crt", "fsr_easu", "fsr_easu_rcas_weak"};
+    for (int m = 0; m < 5; ++m) for (int n = 0; n < 5; ++n) {
+        load(std::string("texture2d=") + two[m] + "\nscreen_filter=" + post[n] + "\nfilter=0\ntexture=1\nvolume=27\n");
+        check("2D token", g_conf.texture2d, m);
+        check("post token", g_conf.screen_filter, n < 2 ? 0 : n - 1);
+        check("legacy or fallback scaler", g_conf.filter, n == 1 ? 1 : 0);
+        check("unrelated 3D unchanged", g_conf.texture, 1);
+        check("unrelated volume unchanged", g_conf.volume, 27);
+        config_save();
+        auto ini = file();
+        check("2D token saved", ini.find(std::string("texture2d=") + two[m] + "\n") != std::string::npos, 1);
+        check("screen token saved", ini.find(std::string("screen_filter=") + post[n] + "\n") != std::string::npos, 1);
+        g_conf = Config(); config_load();
+        check("2D readback", g_conf.texture2d, m);
+        check("screen readback", g_conf.screen_filter, n < 2 ? 0 : n - 1);
+        check("legacy scaler readback", g_conf.filter, n == 1 ? 1 : 0);
+    }
+    load("filter=1\nscreen_filter=unknown_future\ntexture2d=99\ntexture=2\n");
+    check("unknown 2D safe original", g_conf.texture2d, 0);
+    check("unknown post safe legacy", g_conf.screen_filter, 0);
+    check("unknown post retains soft", g_conf.filter, 1);
+    check("unknown material retains 3D", g_conf.texture, 2);
+    load("filter=1\nscreen_filter=sharp\ntexture2d=mmpx\n");
+    check("screen token overrides preceding legacy", g_conf.filter, 0);
+    { std::ofstream f(exe_dir() + "settings.ini"); f << "filter=0\n"; }
+    config_load();
+    check("missing 2D resets", g_conf.texture2d, 0);
+    check("missing post resets", g_conf.screen_filter, 0);
+}
 int main() {
-    parser(); xbox(); known(); names(); unknown(); guide(); settings();
+    parser(); xbox(); known(); names(); unknown(); guide(); settings(); filter_settings();
     std::printf(bad ? "%d wrong\n" : "controller mapping: all right\n", bad);
     return bad != 0;
 }
