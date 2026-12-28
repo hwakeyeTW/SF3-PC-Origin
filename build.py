@@ -8,7 +8,8 @@ VARS = glob.glob(r'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Auxiliary\Bu
 
 SHADERS = [('runtime/gpu/vdp2.hlsl', 'vdp2_main', 'main', 'cs_5_0'), ('runtime/gpu/vdp1.hlsl', 'vdp1_main', 'main', 'cs_5_0'),
            ('runtime/gpu/vdp1.hlsl', 'vdp1_smooth', 'main', 'cs_5_0 /D TEXTURE'),
-           ('runtime/gpu/display.hlsl', 'display_vs', 'vs', 'vs_5_0'), ('runtime/gpu/display.hlsl', 'display_ps', 'ps', 'ps_5_0')]
+           ('runtime/gpu/display.hlsl', 'display_vs', 'vs', 'vs_5_0'), ('runtime/gpu/display.hlsl', 'display_ps', 'ps', 'ps_5_0'),
+           ('runtime/gpu/fsr1.hlsl', 'fsr1_easu', 'easu', 'cs_5_0'), ('runtime/gpu/fsr1.hlsl', 'fsr1_rcas', 'rcas', 'cs_5_0')]
 
 
 def prefix(env):
@@ -47,7 +48,8 @@ def main(game, *targets):
     shaders = []
     for f, name, entry, profile in SHADERS:
         o = '%s/shaders/%s.h' % (out, name)
-        n.append('build %s: hlsl %s\n  args = /T %s /E %s /Vn g_%s' % (o, f, profile, entry, name))
+        deps = ' | third_party/fidelityfx-fsr1/ffx_a.h third_party/fidelityfx-fsr1/ffx_fsr1.h' if f.endswith('/fsr1.hlsl') else ''
+        n.append('build %s: hlsl %s%s\n  args = /T %s /E %s /Vn g_%s' % (o, f, deps, profile, entry, name))
         shaders.append(o)
     inc_sh = ' /I%s/shaders' % out
     objs = []
