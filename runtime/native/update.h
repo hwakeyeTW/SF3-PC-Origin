@@ -48,5 +48,6 @@ bool update_ready();
 const std::wstring& update_startup_message();
 
 #ifdef SF3_UPDATE_TEST
-bool update_begin(const std::function<void(const char*)>& hook={},const char* running=nullptr);
+bool update_begin(const std::function<void(const char*)>& hook={},const char* running=nullptr,
+                  const std::function<int(const char*)>& fault={});
 #endif

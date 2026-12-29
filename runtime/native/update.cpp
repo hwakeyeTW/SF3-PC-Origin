@@ -450,6 +450,7 @@ bool finish_record(const Plan& p) {
 }
 #ifdef SF3_UPDATE_TEST
 std::function<void(const char*)> cutpoint;
+std::function<int(const char*)> recovery_fault;
 #endif
 void cut(const char* where) {
 #ifdef SF3_UPDATE_TEST
@@ -458,34 +459,94 @@ void cut(const char* where) {
     (void)where;
 #endif
 }
-bool rollback(const Plan& p) {
+enum class RollbackOutcome { Complete, RestoredNeedsReopen, Hold };
+bool exe_tuple(const Plan& p,const Step& s,const Proof& live,const Proof& backup,const Proof& staged) {
+    Inventory inv;
+    return s.name==kExe&&s.op=='R'&&safe(committed())&&kind(here()/committed())==Kind::Missing&&
+           scratch_inventory(&p,inv)&&matches(s.name,live)&&matches(old(s.name),backup)&&matches(fresh(s.name),staged);
+}
+// Recovery-only alternate replacement of a mapped new executable. The slot
+// already has a known meaning in this exact journal; do not overwrite it,
+// even if its existing bytes match the new executable.
+bool restore_mapped_exe(const Plan& p,const Step& s) {
+    const Proof none{};
+    if(!exe_tuple(p,s,s.after,s.before,none)||!parents(fresh(s.name))||
+       !exe_tuple(p,s,s.after,s.before,none))return false;
+#ifdef SF3_UPDATE_TEST
+    int inject=recovery_fault?recovery_fault("exe-replace"):0;
+    if(inject==2){
+        // Synthetic partial 1177 shape: old still in backup, new displaced,
+        // live name missing. The real missing-name recovery runs below.
+        if(!move_new(s.name,fresh(s.name)))return false;
+    }else if(inject==0)
+#endif
+    {
+        // No unsupported ReplaceFileW write-through flag. Classify only by
+        // verified bytes and absence, not BOOL or a partial-failure code.
+        ReplaceFileW((here()/s.name).c_str(),(here()/old(s.name)).c_str(),
+                     (here()/fresh(s.name)).c_str(),0,nullptr,nullptr);
+    }
+    cut("rollback-exe-fallback-api");
+    if(exe_tuple(p,s,s.before,none,s.after))return true;
+    if(exe_tuple(p,s,none,s.before,s.after)){
+        if(!move_new(old(s.name),s.name))return false;
+        cut("rollback-exe-partial-restored");
+        return exe_tuple(p,s,s.before,none,s.after);
+    }
+    return false;
+}
+RollbackOutcome rollback(const Plan& p,bool recovering=false,std::string_view running=SF3_VERSION) {
+    constexpr auto hold=RollbackOutcome::Hold;
     Inventory a;
-    if(!safe(committed())||kind(here()/committed())!=Kind::Missing||!scratch_inventory(&p,a))return false;
+    if(!safe(committed())||kind(here()/committed())!=Kind::Missing||!scratch_inventory(&p,a))return hold;
     for(const auto& s:p.steps){
-        if(!safe(s.name)||!safe(old(s.name))||!safe(fresh(s.name)))return false;
+        if(!safe(s.name)||!safe(old(s.name))||!safe(fresh(s.name)))return hold;
         auto k=kind(here()/s.name),bk=kind(here()/old(s.name));
         const bool before=matches(s.name,s.before),after=matches(s.name,s.after),missing=k==Kind::Missing;
-        if(bk!=Kind::Missing&&((s.op!='R'&&s.op!='D')||!matches(old(s.name),s.before)))return false;
-        if(s.op=='N'){if(!missing&&!after)return false;}
-        else if(s.op=='S'){if(!before)return false;}
-        else if(!before&&(!matches(old(s.name),s.before)||(!missing&&!after)))return false;
+        if(bk!=Kind::Missing&&((s.op!='R'&&s.op!='D')||!matches(old(s.name),s.before)))return hold;
+        if(s.op=='N'){if(!missing&&!after)return hold;}
+        else if(s.op=='S'){if(!before)return hold;}
+        else if(!before&&(!matches(old(s.name),s.before)||(!missing&&!after)))return hold;
     }
     for(auto i=p.steps.rbegin();i!=p.steps.rend();++i){
         const auto& s=*i;
         if(s.op=='N'){
-            if(!matches(s.name,s.before)&&(!matches(s.name,s.after)||!erase_file(s.name)))return false;
+            if(!matches(s.name,s.before)&&(!matches(s.name,s.after)||!erase_file(s.name)))return hold;
         }else if(!matches(s.name,s.before)){
-            if(!matches(old(s.name),s.before))return false;
-            if(kind(here()/s.name)==Kind::Missing){if(!move_new(old(s.name),s.name))return false;}
-            else if(!matches(s.name,s.after)||
-                 !MoveFileExW((here()/old(s.name)).c_str(),(here()/s.name).c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return false;
+            if(!matches(old(s.name),s.before))return hold;
+            if(kind(here()/s.name)==Kind::Missing){if(!move_new(old(s.name),s.name))return hold;}
+            else {
+                if(!matches(s.name,s.after))return hold;
+                bool moved=false;
+#ifdef SF3_UPDATE_TEST
+                if(!recovery_fault||!recovery_fault(s.name==kExe?"exe-move":"other-move"))
+#endif
+                moved=!!MoveFileExW((here()/old(s.name)).c_str(),(here()/s.name).c_str(),
+                                   MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
+                if(!moved){
+                    if(!recovering||running!=p.to.version||s.op!='R'||s.name!=kExe||
+                       &s!=&p.steps.back()||!restore_mapped_exe(p,s))return hold;
+                }
+            }
         }
         cut("rollback-step");
     }
-    return all_before(p)&&tidy(&p);
+    Inventory final;
+    if(!all_before(p)||!safe(committed())||kind(here()/committed())!=Kind::Missing||
+       !scratch_inventory(&p,final))return hold;
+    // The known displaced new EXE may still be mapped by this process. All
+    // live old bytes are restored, but leave the exact uncommitted journal
+    // and its remaining owned scratch intact until a correct old startup.
+    if(recovering&&running==p.to.version&&running!=p.from.version&&
+       matches(fresh(kExe),p.steps.back().after)){
+        cut("rollback-before-reopen");
+        return RollbackOutcome::RestoredNeedsReopen;
+    }
+    return tidy(&p)?RollbackOutcome::Complete:hold;
 }
-bool recover(bool* reopen=nullptr,std::string_view running=SF3_VERSION) {
+bool recover(bool* reopen=nullptr,std::string_view running=SF3_VERSION,bool* pending=nullptr) {
     if(reopen)*reopen=false;
+    if(pending)*pending=false;
     if(!safe(kDir))return false;
     if(kind(here()/kDir)==Kind::Missing)return true;
     if(!owned())return false;
@@ -506,27 +567,32 @@ bool recover(bool* reopen=nullptr,std::string_view running=SF3_VERSION) {
         if(p.to.version!=running){if(reopen)*reopen=true;return false;}
         return true;
     }
-    if(!rollback(p))return false;
+    auto result=rollback(p,true,running);
+    if(result==RollbackOutcome::RestoredNeedsReopen){
+        if(reopen)*reopen=true;if(pending)*pending=true;return false;
+    }
+    if(result!=RollbackOutcome::Complete)return false;
     if(p.from.version!=running){if(reopen)*reopen=true;return false;}
     return true;
 }
 
 constexpr wchar_t kReopen[] = L"The installation version changed. Close and reopen SF3-PC-Origin before continuing.";
+constexpr wchar_t kPendingReopen[] = L"The previous installation files are restored. Cleanup is pending. Close and reopen SF3-PC-Origin to finish recovery.";
 bool installed_version_mismatch(std::string_view running=SF3_VERSION) {
     Manifest m;
     return read_manifest(kManifest,m)&&m.version!=running;
 }
-struct Admission { bool allow,block,reopen; };
+struct Admission { bool allow,block,reopen,pending=false; };
 Admission update_admission() try {
     if(!safe(kDir))return {false,false,false};
     if(kind(here()/kDir)!=Kind::Missing){
-        bool reopen=false;
-        if(!recover(&reopen)){
+        bool reopen=false,pending=false;
+        if(!recover(&reopen,SF3_VERSION,&pending)){
             // Recovery may remove the journal before detecting a mapped-image
             // version mismatch; never infer permission from its absence.
             reopen=reopen||installed_version_mismatch();
             return {false,reopen||kind(here()/journal())!=Kind::Missing||
-                                kind(here()/committed())!=Kind::Missing,reopen};
+                                kind(here()/committed())!=Kind::Missing,reopen,pending};
         }
     }
     // Another cooperating updater may have completed during a lock upgrade.
@@ -605,13 +671,13 @@ bool acquire_normal() {
         return running_version_allowed();
     }
     if (!unlock() || !lock(true)) return false;
-    bool reopen=false;
-    if (!recover(&reopen)) {
+    bool reopen=false,pending=false;
+    if (!recover(&reopen,SF3_VERSION,&pending)) {
         if(!reopen&&kind(here()/journal())==Kind::Missing&&kind(here()/scratch(L"old"))==Kind::Missing&&
            kind(here()/committed())==Kind::Missing&&owned()) {
             Manifest m;std::wstring issue;if(validate_current(m,issue))return unlock()&&reacquire_normal_lock();
         }
-        if(reopen) s.message=L"Update recovery completed. Reopen SF3-PC-Origin to use the restored installation.";
+        if(reopen) s.message=pending?kPendingReopen:kReopen;
         unlock();return false;
     }
     return unlock() && reacquire_normal_lock();
@@ -708,13 +774,13 @@ bool update_ready() try {
     return s.allowed=acquire_normal();
 } catch (...) {return false;}
 #else
-bool update_begin(const std::function<void(const char*)>& hook,const char* running) try {cutpoint=hook;return recover(nullptr,running?running:SF3_VERSION);} catch (...) {return false;}
+bool update_begin(const std::function<void(const char*)>& hook,const char* running,const std::function<int(const char*)>& fault) try {cutpoint=hook;recovery_fault=fault;return recover(nullptr,running?running:SF3_VERSION);} catch (...) {return false;}
 #endif
 
 bool update_do(const UpdateWork& work,const Release& r,std::wstring& error) {
     error.clear();
 #ifdef SF3_UPDATE_TEST
-    cutpoint=work.cutpoint;
+    cutpoint=work.cutpoint;recovery_fault={};
 #endif
     auto fail=[&](const wchar_t* e){error=e;return false;};
     if (!update_release_allowed(r) || work.cancelled()) return fail(L"Invalid release or cancelled.");
@@ -752,7 +818,7 @@ bool update_do(const UpdateWork& work,const Release& r,std::wstring& error) {
     auto restore=[&](){
         if (ready && !abort_child()) return false;
         if (!owned) return true;
-        if (kind(here()/journal())==Kind::File) {Plan q;return parse(q)&&rollback(q);}
+        if (kind(here()/journal())==Kind::File) {Plan q;return parse(q)&&rollback(q)==RollbackOutcome::Complete;}
         return tidy();
     };
     auto stop=[&](const wchar_t* e){
@@ -769,11 +835,11 @@ bool update_do(const UpdateWork& work,const Release& r,std::wstring& error) {
         if(!admission.allow) {
 #ifndef SF3_UPDATE_TEST
             if(admission.block)session().allowed=false;
-            if(admission.reopen)session().message=kReopen;
+            if(admission.reopen)session().message=admission.pending?kPendingReopen:kReopen;
 #else
             if(work.admission_refused)work.admission_refused(admission.block,admission.reopen);
 #endif
-            return fail(admission.reopen?kReopen:L"Another, unsafe or unfinished update is present.");
+            return fail(admission.reopen?(admission.pending?kPendingReopen:kReopen):L"Another, unsafe or unfinished update is present.");
         }
         std::wstring issue;
         if(!validate_current(p.from,issue)) {error=issue;return false;}

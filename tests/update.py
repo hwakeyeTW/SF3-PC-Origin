@@ -288,6 +288,102 @@ def stale_admission_cases(tool,target):
     print('PASS: 5 stale mapped-version admission regressions (committed cleanup, lock gap, damaged manifest payload, same-version control)')
 
 
+def mapped_rollback_r3_cases(tool,target):
+    # TEST core only. Force the first EXE move refusal, then exercise real
+    # unmapped ReplaceFileW or exact synthetic partial/no-progress states.
+    # The actual mapped Windows procedure is a separate CP3 gate.
+    def start(root,cut='cut-exe'):
+        old,new,_=prepare(root,target)
+        q=run(tool,root,cut);assert q.returncode==9,(cut,q.returncode,q.stderr)
+        assert (root/'update/swapping').is_file() and (root/'update/committed').exists()==(cut=='cut-committed')
+        return old,new
+    def pending(root,old,new):
+        check_live(root,old,new,False)
+        assert (root/'update/swapping').is_file() and (root/'update/owned').is_file()
+        assert not (root/'update/committed').exists()
+        assert (root/'update/new'/EXE).read_bytes()==new[EXE]
+        assert not (root/'update/old'/EXE).exists()
+    def finish(root,old,new):
+        q=run(tool,root,'recover');assert q.returncode==0,(q.returncode,q.stderr)
+        check_live(root,old,new,False);assert not (root/'update').exists()
+    def snap(root):
+        return {p.relative_to(root).as_posix():p.read_bytes() for p in root.rglob('*') if p.is_file() and p.name!='fallback-called'}
+    for mode in ('recover-r3-fallback','recover-r3-partial','recover-r3-cut-before-reopen'):
+        with tempfile.TemporaryDirectory(prefix='r3 restored ') as temp:
+            root=Path(temp);old,new=start(root)
+            journal=(root/'update/swapping').read_bytes()
+            q=run(tool,root,mode);assert q.returncode==(9 if mode.endswith('before-reopen') else 2),(mode,q.returncode,q.stderr)
+            assert (root/'fallback-called').exists()
+            pending(root,old,new)
+            assert (root/'update/swapping').read_bytes()==journal
+            finish(root,old,new)
+    # Interrupted after the API and before manifest reverse: no second fallback,
+    # restored old entry and exact displaced new are already known transaction state.
+    with tempfile.TemporaryDirectory(prefix='r3 replacement cut ') as temp:
+        root=Path(temp);old,new=start(root)
+        q=run(tool,root,'recover-r3-cut-api');assert q.returncode==9,q.stderr
+        assert (root/EXE).read_bytes()==old[EXE] and (root/'update/new'/EXE).read_bytes()==new[EXE]
+        assert not (root/'update/old'/EXE).exists()
+        assert (root/MANIFEST).read_bytes()==new[MANIFEST]
+        assert not (root/'update/committed').exists()
+        finish(root,old,new)
+    # Existing missing-live branch handles the earlier partial state without a
+    # new ReplaceFileW invocation. New running identity still defers cleanup.
+    with tempfile.TemporaryDirectory(prefix='r3 existing partial ') as temp:
+        root=Path(temp);old,new=start(root)
+        (root/EXE).rename(root/'update/new'/EXE)
+        assert run(tool,root,'recover-new').returncode==2
+        assert not (root/'fallback-called').exists()
+        pending(root,old,new);finish(root,old,new)
+    # The exact old startup may itself be interrupted during verified cleanup.
+    with tempfile.TemporaryDirectory(prefix='r3 cleanup cut ') as temp:
+        root=Path(temp);old,new=start(root)
+        assert run(tool,root,'recover-r3-fallback').returncode==2
+        pending(root,old,new)
+        assert run(tool,root,'recover-cut-cleanup-step').returncode==9
+        finish(root,old,new)
+    for mode in ('no-progress','occupied-exact','occupied-foreign','backup-missing','backup-foreign','live-foreign','non-exe','committed'):
+        with tempfile.TemporaryDirectory(prefix='r3 hold ') as temp:
+            root=Path(temp);old,new=start(root,'cut-committed' if mode=='committed' else 'cut-exe')
+            if mode=='occupied-exact':put(root,'update/new/'+EXE,new[EXE])
+            elif mode=='occupied-foreign':put(root,'update/new/'+EXE,b'foreign stage')
+            elif mode=='backup-missing':(root/'update/old'/EXE).unlink()
+            elif mode=='backup-foreign':put(root,'update/old/'+EXE,b'foreign backup')
+            elif mode=='live-foreign':put(root,EXE,b'foreign live')
+            before=snap(root)
+            q=run(tool,root,'recover-r3-no-progress' if mode=='no-progress' else 'recover-r3-other' if mode=='non-exe' else 'recover-r3-fallback')
+            if mode=='committed':
+                # Committed path is forward-only and ignores the fallback fault.
+                assert q.returncode==0,(mode,q.returncode,q.stderr)
+                check_live(root,old,new,True);assert not (root/'update').exists()
+                assert not (root/'fallback-called').exists()
+            elif mode=='non-exe':
+                assert q.returncode==2 and not (root/'fallback-called').exists()
+                assert (root/EXE).read_bytes()==old[EXE] and (root/'update/swapping').exists()
+                assert not (root/'update/committed').exists()
+                finish(root,old,new)
+            else:
+                assert q.returncode==2 and snap(root)==before,(mode,q.returncode,q.stderr)
+                assert (root/'fallback-called').exists()==(mode=='no-progress'),mode
+    for mode in ('hardlink-stage','hardlink-backup','junction-stage'):
+        with tempfile.TemporaryDirectory(prefix='r3 unsafe path ') as temp:
+            root=Path(temp);old,new=start(root)
+            junction=None
+            if mode=='hardlink-stage':os.link(root/EXE,root/'update/new'/EXE)
+            elif mode=='hardlink-backup':os.link(root/'update/old'/EXE,root/'extra-link')
+            else:
+                junction=root/'update/new';target_dir=root/'separate-stage';junction.rename(target_dir)
+                made=subprocess.run(['cmd.exe','/d','/c','mklink','/J',str(junction),str(target_dir)],capture_output=True)
+                assert made.returncode==0,made.stderr
+            try:
+                before=snap(root)
+                q=run(tool,root,'recover-r3-fallback')
+                assert q.returncode==2 and snap(root)==before and not (root/'fallback-called').exists(),(mode,q.stderr)
+            finally:
+                if junction:os.rmdir(junction)
+    print('PASS: 17 R3 exact mapped-fallback synthetic cases (real unmapped ReplaceFileW, partial, cuts, deferred/reopen, collision/HOLD, hardlinks/junction, non-EXE/committed isolation)')
+
+
 def structure_and_migration(tool,target):
     import shutil
     for mode in ('old-file-new-dir','old-dir-new-file','case-only','wrong-version'):
@@ -431,6 +527,7 @@ def main():
     stage_cases(tool,target)
     reparse_cases(tool,target)
     stale_admission_cases(tool,target)
+    mapped_rollback_r3_cases(tool,target)
 
 
 if __name__=='__main__': main()

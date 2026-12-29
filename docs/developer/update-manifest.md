@@ -70,7 +70,15 @@ cleanup only. No version-only implicit commit. A mapped process whose version
 does not match the restored/committed installation exits before normal activity.
 ReplaceFileW partial state (live name absent, verified original backup, replacement
 still staged) is explicitly handled; missing/invalid backup is a HOLD, never a
-guess. Payload and known scratch dirs are removed before journal, then marker
+guess. During ordinary recovery with the new EXE still mapped, only
+the final EXE replacement may use the verified fallback: if the original
+MoveFileExW restore fails with exact new live file, exact old backup and absent
+known stage slot, ReplaceFileW may restore the old live EXE and displace the
+exact mapped new EXE to that stage slot. Only the verified restored tuple
+or the recognized missing-live partial tuple is accepted. After every old
+file verifies, the stale new process exits with cleanup pending and the
+uncommitted journal retained; the restored old process completes verified
+cleanup on the next startup. Other failures preserve recovery evidence. Payload and known scratch dirs are removed before journal, then marker
 and owner residue. Unknown paths remain quarantined. Process/crash cutpoint tests
 are not proof of power-loss durability or mapped Windows EXE handoff; actual
 two-version handoff and release verification are separate gates.

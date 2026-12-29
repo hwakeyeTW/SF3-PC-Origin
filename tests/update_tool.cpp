@@ -74,10 +74,24 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 4 || !fs::is_regular_file(".update-fixture")) return 1;
     const std::wstring mode = argv[3];
     if (mode == L"policy") return policy() ? 0 : 8;
-    if (mode == L"recover" || mode == L"recover-new" || mode.starts_with(L"recover-cut-"))
-        return update_begin([&](const char* where){std::wstring w(where,where+std::strlen(where));
-            if(mode==L"recover-cut-"+w)std::exit(9);
-        },mode==L"recover-new"?"1.0.2":nullptr) ? 0 : 2;
+    if (mode == L"recover" || mode == L"recover-new" || mode.starts_with(L"recover-cut-") || mode.starts_with(L"recover-r3-"))
+        return update_begin([&](const char* where){
+            std::wstring w(where,where+std::strlen(where));
+            if(mode==L"recover-cut-"+w || (mode==L"recover-r3-cut-api"&&w==L"rollback-exe-fallback-api") ||
+               (mode==L"recover-r3-cut-before-reopen"&&w==L"rollback-before-reopen"))std::exit(9);
+        },(mode==L"recover-new"||mode.starts_with(L"recover-r3-"))?"1.0.2":nullptr,
+        [&](const char* op){
+            std::string_view w=op;
+            if(!mode.starts_with(L"recover-r3-"))return 0;
+            if(w=="exe-move"&&mode!=L"recover-r3-other")return 1;
+            if(w=="other-move"&&mode==L"recover-r3-other")return 1;
+            if(w=="exe-replace"){
+                std::ofstream("fallback-called").put('1');
+                if(mode==L"recover-r3-no-progress")return 1;
+                if(mode==L"recover-r3-partial")return 2;
+            }
+            return 0;
+        }) ? 0 : 2;
     if (mode == L"look-ja") g_ui = 1;
     UpdateWork work;
     int downloads=0;
