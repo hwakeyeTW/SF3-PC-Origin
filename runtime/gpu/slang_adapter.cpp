@@ -270,9 +270,9 @@ bool SlangAdapter::set_param(uint64_t generation,const std::string& id,float val
     }
     return false;
 }
-ID3D11ShaderResourceView* SlangAdapter::render(ID3D11ShaderResourceView* in,UINT sw,UINT sh,UINT tw,UINT th,uint64_t field){
+ID3D11ShaderResourceView* SlangAdapter::render(ID3D11ShaderResourceView* in,UINT sw,UINT sh,UINT tw,UINT th,uint64_t field,bool allow_activate){
     if(!p_||!in)return nullptr;auto& p=*p_;std::optional<Result> ready;
-    {std::lock_guard lock(p.mu);if(!p.requested)return nullptr;if(p.result){ready=std::move(p.result);p.result.reset();}}
+    {std::lock_guard lock(p.mu);if(!p.requested)return nullptr;if(allow_activate && p.result){ready=std::move(p.result);p.result.reset();}}
     if(!ready&&!p.active)return nullptr;
     // Conservative budget: input plus two full-target images; one-pass graph, no feedback/history/LUT.
     if(!sw||!sh||!tw||!th||sw>4096||sh>4096||tw>4096||th>4096||

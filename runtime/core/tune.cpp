@@ -17,7 +17,7 @@
 
 Tune g_tune;
 static const struct { const char* name; int Tune::*v; int lo, hi; } all[] = {{"exp", &Tune::exp, 100, 1000}, {"gold", &Tune::gold, 100, 300},
-    {"friends", &Tune::friends, 1, 3}, {"skill", &Tune::skill, 1, 3}, {"keep", &Tune::keep, 0, 1}, {"growth", &Tune::growth, 0, 1}, {"fix", &Tune::fix, 0, 1}, {"blood", &Tune::blood, 0, 1}};
+    {"friends", &Tune::friends, 1, 3}, {"skill", &Tune::skill, 1, 3}, {"keep", &Tune::keep, 0, 1}, {"growth", &Tune::growth, 0, 1}, {"fix", &Tune::fix, 0, 1}, {"uncurse", &Tune::uncurse, 0, 1}, {"blood", &Tune::blood, 0, 1}};
 std::string tune_text() {
     std::string s;
     for (auto& a : all) s += (s.empty() ? "" : ",") + std::string(a.name) + "=" + std::to_string(g_tune.*a.v);
@@ -193,7 +193,37 @@ static int run(int of, int a, int b = 0) {
     sh2_mem_write(lo, keep, n);
     return (int)c.r[0];
 }
-void unit_work_out(int who) { run(SV_WORK_OUT, who); }
+
+// The fourth spell is what a weapon teaches: the routine that adds up what is worn empties its place and then fills it, if the weapon
+// has one. The player may choose one for whom it stays empty. It is kept in the two last bytes of the name's fifteen, which no name
+// reaches (eight are the most), so it is in every save, and is put into the place again whenever that has been emptied. The game's menu
+// begins at the first place even if that is empty, and would cast nothing at all: so there has to be one in it.
+static void own_spell(int who) {
+    const uint32_t u = unit(who);
+    const int s = ld8(u + AT_OWN_SPELL), l = ld8(u + AT_OWN_SPELL + 1);
+    if (!s || !ld8(u + AT_SPELL) || ld8(u + AT_SPELL + 6) || ld8(u + AT_OWN_SPELL - 1) || !ld8(u) || l < 1 || l > spell_levels(s)) return;
+    st8(u + AT_SPELL + 7, (uint32_t)l);
+    st8(u + AT_SPELL + 6, (uint32_t)s);
+}
+void unit_spells_keep() {
+    bool any = false;
+    for (int i = 0; i < kUnitCount && !any; ++i) any = ld8(unit(i) + AT_OWN_SPELL) && !ld8(unit(i) + AT_SPELL + 6);
+    if (any) for (int i : party()) own_spell(i);
+}
+void unit_work_out(int who) { run(SV_WORK_OUT, who); own_spell(who); }
+bool unit_worn_spell(int who, int& spell, int& level) {
+    uint8_t keep[kUnitSize];
+    sh2_mem_read(unit(who), keep, kUnitSize);
+    run(SV_WORK_OUT, who);
+    spell = unit_get(who, AT_SPELL + 6); level = unit_get(who, AT_SPELL + 7);
+    sh2_mem_write(unit(who), keep, kUnitSize);
+    return spell != 0;
+}
+void unit_own_spell(int who, int spell, int level) {
+    unit_put(who, AT_OWN_SPELL, 1, spell);
+    unit_put(who, AT_OWN_SPELL + 1, 1, spell ? level : 0);
+    unit_work_out(who);
+}
 bool unit_can_wear(int who, int item) { return run(SV_CAN_WEAR, who, item) == 0; }
 
 // Weapon skill: four of a kind, a level, and two bytes of points. X031 has where the levels begin and, for each character and
@@ -236,6 +266,53 @@ Item item_get(int item) {
     uint32_t a = list_of(SV_ITEM) + (uint32_t)(item & 0x1FF) * 24;
     int kind = ld8(a + 2);
     return {kind, (int8_t)ld8(a + 6), kind >= 10 && kind < 0x7A, kind == 1 && (ld8(a + 3) & 0x20)};
+}
+int item_byte(int item, int at) { return ld8(list_of(SV_ITEM) + (uint32_t)(item & 0x1FF) * 24 + at); }
+bool item_spell(int row, int skill, int& spell, int& level) {      // the routine that adds up has the list: five bytes each, the spell and its level by the skill's
+    const uint32_t from = ld32(service(SV_WORK_OUT) + 8);
+    for (uint32_t a = from; a < from + 0x300; a += 2) {
+        if (ld16(a) != 0x4108 || ld16(a + 2) != 0x313C || ld16(a + 4) >> 12 != 0xD) continue;       // times 4, and once more
+        const uint32_t r = ld32(((a + 4) & ~3u) + 4 + (ld16(a + 4) & 0xFF) * 4) + (uint32_t)row * 5;
+        spell = ld8(r); level = ld8(r + 1 + std::clamp(skill, 0, 3));
+        return spell && level;
+    }
+    return false;
+}
+
+// Curses. An item's mark (bit 0 of its fourth byte) is asked by whatever puts things on and takes them off, by the shops and the church; and
+// the routine that adds up what is worn makes of it bit 0 of a character's +0xA6, for which X013 has every fourth action fail. Bit 7 there is
+// from what holds a curse down. Where the player wants no curses the marks are taken off the list, which X002 keeps in memory, and put back
+// when the choice is taken back; a quick save has the list in it, so this looks at every field. The enemies who wear such things (the 60
+// before the party) stay as they were, or they would be the stronger for it.
+static const short kCursed[] = {78, 79, 119, 125, 143, 148, 160, 174, 187, 200, 201, 290, 293};
+bool item_cursed(int item) {
+    if ((item == 125 && g_sf3_scenario > 1) || ((item == 200 || item > 255) && g_sf3_scenario < 3)) return false;
+    return std::find(std::begin(kCursed), std::end(kCursed), item) != std::end(kCursed);
+}
+static uint32_t curse_worn(uint32_t u) {
+    uint32_t v = 0;
+    for (int s = 0; s < 2; ++s) if (const int i = ld16(u + AT_WORN + s * 2) & 0x1FF; i) {
+        if (item_cursed(i)) v |= 1;
+        for (int k = 14; k < 22; k += 2) if (item_byte(i, k) == 21) v |= 0x80;
+    }
+    return v;
+}
+void curses_keep() {
+    static const uint32_t kState = 0xA6, kFoes = kUnits - 60 * kUnitSize;
+    const char* m = sh2_loaded_name(sf3_at(0x0602A084u));
+    if (!m || std::strcmp(m, "X002")) return;
+    const uint32_t list = list_of(SV_ITEM), want = g_tune.uncurse ? 0 : 1;
+    bool turned = false;
+    for (int i : kCursed) if (item_cursed(i)) {
+        const uint32_t a = list + (uint32_t)i * 24 + 3, v = ld8(a);
+        if ((v & 1) != want && (v & ~3u) == 0x10) { st8(a, v ^ 1); turned = true; }
+    }
+    if (want && !turned) return;                    // as the original has it: nothing to do
+    for (uint32_t u = kFoes; u < kUnits + 60 * kUnitSize; u += kUnitSize) {
+        if (!ld8(u)) continue;
+        const uint32_t v = ld8(u + kState), to = want || u < kUnits ? v | curse_worn(u) : v & ~1u;
+        if (to != v) st8(u + kState, to);
+    }
 }
 int spell_levels(int s) {                       // the last ones are summoned, or came with the later scenarios
     if (s < 1 || (s > 21 && s < 38) || s > 71 || (s > 41 && s < 52) || (s > 55 && s < 62) || s == 66 || s == 69) return 0;

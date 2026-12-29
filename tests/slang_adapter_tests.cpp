@@ -40,7 +40,9 @@ int wmain(int argc,wchar_t** argv){
         a.request(false);check(!a.render(in.srv.Get(),sw,sh,tw,th,0)&&!a.status().requested,"cancel");a.request(true);wait(a,SlangPhase::Ready);check(a.status().generation>first&&a.status().compile_count>=2,"stale compile superseded");
         auto snt=g.image(8,8,DXGI_FORMAT_R8G8B8A8_UNORM);
         g.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP);D3D11_VIEWPORT sent{1,2,5,6,0,1};g.ctx->RSSetViewports(1,&sent);auto v=snt.srv.Get();g.ctx->PSSetShaderResources(3,1,&v);
+        check(!a.render(in.srv.Get(),sw,sh,tw,th,1,false)&&a.status().phase==SlangPhase::Ready&&!a.status().active,"generated frame cannot publish ready generation");
         auto* out=a.render(in.srv.Get(),sw,sh,tw,th,1);check(out,"active draw");
+        check(a.render(in.srv.Get(),sw,sh,tw,th,1,false)&&a.status().active,"existing stateless chain applies to generated image");
         D3D11_VIEWPORT rv{};UINT n=1;g.ctx->RSGetViewports(&n,&rv);ComPtr<ID3D11ShaderResourceView> back;g.ctx->PSGetShaderResources(3,1,&back);D3D11_PRIMITIVE_TOPOLOGY top{};g.ctx->IAGetPrimitiveTopology(&top);
         check(n==1&&std::memcmp(&rv,&sent,sizeof sent)==0&&back.Get()==v&&top==D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP,"immediate sentinel changed");
         g.ctx->ClearState();

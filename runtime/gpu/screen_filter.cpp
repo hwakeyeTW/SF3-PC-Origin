@@ -44,7 +44,7 @@ bool ScreenFilter::open(ID3D11Device* dev,ID3D11DeviceContext* ctx) {
 }
 ScreenFilterResult ScreenFilter::draw(ID3D11RenderTargetView* rt,ID3D11ShaderResourceView* source,
                                      UINT sw,UINT sh,UINT native_rows,UINT w,UINT h,float across,
-                                     int mode,bool legacy_smooth,SlangAdapter* slang,uint64_t field) {
+                                     int mode,bool legacy_smooth,SlangAdapter* slang,uint64_t field,bool allow_activate) {
     ScreenFilterResult r{};
     r.requested=mode; r.legacy_smooth=legacy_smooth; r.source_w=sw; r.source_h=sh;
     if (!source || !rt || !sw || !sh || !w || !h || !ctx_ || !ps_) return r;
@@ -66,7 +66,7 @@ ScreenFilterResult ScreenFilter::draw(ID3D11RenderTargetView* rt,ID3D11ShaderRes
         if (state.requested && state.phase!=SlangPhase::Failed) slang->unavailable("external display shader unavailable");
     }
     if (slang && external_) {
-        if (auto* effect=slang->render(source,sw,sh,r.target_w,r.target_h,field)) {
+        if (auto* effect=slang->render(source,sw,sh,r.target_w,r.target_h,field,allow_activate)) {
             source=effect; shader=external_.Get();r.external=true;r.effective=0;r.reason=ScreenFilterResult::None;
         }
     }

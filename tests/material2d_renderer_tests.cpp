@@ -1,5 +1,6 @@
 // Native D3D11 material lifecycle tests; entirely synthetic graphics/state.
 #include "../runtime/gpu/renderer.h"
+#include "../runtime/gpu/between.h"
 #include "vdp1_main.h"
 #include <algorithm>
 #include <cassert>
@@ -8,6 +9,11 @@
 #include <fstream>
 #include <string>
 #include <vector>
+// Fixture-free machine stubs for bars.cpp; no game state is accessed.
+uint8_t g_wram_l[0x100000]{},g_wram_h[0x100000]{};
+uint32_t sh2_io_read(uint32_t,int){return 0;}
+const char* sh2_name_at(uint32_t){return nullptr;}
+bool boxes_ground(const VideoState&,int,int&,int&){return false;}
 using Microsoft::WRL::ComPtr;
 static int checks=0;
 static void check(bool yes){assert(yes);++checks;}
@@ -211,6 +217,42 @@ static void material_rcas_strengths(ID3D11Device* d,ID3D11DeviceContext* c,const
         }
     }
 }
+static void generated_slot(ID3D11Device* d,ID3D11DeviceContext* c,const std::string& dir) {
+    Renderer r;check(r.open(d,c));r.texture2d=1;
+    auto s=state();auto first=draw(r,s,dir+"/generated-source");
+    Vdp1Pass copy;copy.fb=2;copy.from=0;s.vdp1.passes.push_back(copy);s.shown=2;
+    auto second=draw(r,s,dir+"/generated-copy");
+    check(first.raw==second.raw&&first.fine==second.fine&&first.frame.px==second.frame.px);
+    palette(s,250,0x8777);auto unrelated=draw(r,s,dir+"/generated-unrelated");
+    check(unrelated.fine==second.fine);
+    palette(s,1,0xffff);auto retired=draw(r,s,dir+"/generated-relevant");
+    check(!retired.indexed()&&retired.direct()==second.direct()&&retired.raw==second.raw);
+    s.shown=0;auto source=draw(r,s,dir+"/generated-source-relevant");
+    check(source.fine==retired.fine);
+    r.texture2d=0;s.shown=2;auto cleared=draw(r,s,dir+"/generated-cleared");
+    check(!cleared.indexed()&&!cleared.direct()&&cleared.raw==second.raw);
+    r.texture2d=1;s.epoch++;s.shown=0;auto loaded=draw(r,s,dir+"/generated-epoch");
+    check(!loaded.indexed()&&!loaded.direct());
+    s.vdp1.passes.push_back(art());auto recovered=draw(r,s,dir+"/generated-recovered");
+    check(recovered.indexed()>0&&recovered.direct()>0);
+}
+static void timeline_epoch() {
+    Between b;VideoState out;
+    auto s=state();s.field=100;s.epoch=8;s.even=true;
+    auto& p=s.vdp1.passes.back();p.order={0,1,2};
+    check(!b.step(s,0,out)&&b.now&&b.now->good&&!b.last);
+    auto old=b.now;s.field++;s.vdp1.passes.clear();
+    b.step(s,0,out);check(b.now==old);
+    s.field++;s.shown=1;auto pass=art();pass.fb=1;pass.order={0,1,2};
+    s.vdp1.passes.push_back(pass);b.step(s,0,out);
+    check(b.last==old&&b.now&&b.now->good); // authentic same-epoch control
+    s.field++;s.epoch++;s.vdp1.passes.clear(); // load but field number is consecutive
+    check(!b.step(s,0,out)&&!b.last&&b.now&&!b.now->good);
+    s.field++;pass.order={~0u,~0u,~0u};s.vdp1.passes.push_back(pass);
+    check(!b.step(s,0,out)&&b.now&&!b.now->good); // restored list has no fresh DMA provenance
+    s.field++;s.shown=0;s.vdp1.passes.clear();pass.fb=0;pass.order={0,1,2};
+    s.vdp1.passes.push_back(pass);check(!b.step(s,0,out)&&b.now&&b.now->good);
+}
 int main(int argc,char** argv) {
     std::string dir=argc>1?argv[1]:"build/material-gpu-tests";std::filesystem::create_directories(dir);
     ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> c;D3D_FEATURE_LEVEL fl=D3D_FEATURE_LEVEL_11_0;
@@ -249,6 +291,8 @@ int main(int argc,char** argv) {
     // of material clear, including the reserved 255 low byte.
     clear_shader(d.Get(),c.Get());
     independent_palettes(d.Get(),c.Get(),dir);
+    generated_slot(d.Get(),c.Get(),dir);
+    timeline_epoch();
     // Same-mode cache reinitialization on a new device/context.
     Material2dCache cache;auto p=art();auto st=state();auto pc=material2d::palette_context(st.regs,st.cram,st.height,true);
     cache.select(d.Get(),c.Get(),1,2);check(cache.prepare(p,pc)&&cache.view()&&cache.entries()==2);

@@ -11,7 +11,7 @@
 namespace material2d {
 using PaletteDependencies = std::bitset<2048>; // physical RGB555 C-RAM word indices
 using Pixels = std::vector<uint32_t>; // packed RGBA8, transparent canonical zero
-constexpr uint32_t kMarked = 1u << 29;
+constexpr uint32_t kMarked = 1u << 30; // bit 29 is reserved for interpolated half-dot coordinates
 constexpr uint32_t kFineMark = 0x100;
 constexpr int kAtlas = 2048;
 constexpr size_t kKeyLimit = 8u * 1024 * 1024;

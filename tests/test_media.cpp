@@ -43,7 +43,7 @@ void lang_sector(uint32_t fad, uint8_t* data) {
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "line %d, FAD %u: %s\n", __LINE__, fad, #x); return 1; } } while (0)
 
 // The live probe restores only the four CD controller parts, using the same
-// serialization and virtual clock as a trusted v102 machine dump. No PCM is
+// serialization and virtual clock as a trusted v102/v103 machine dump. No PCM is
 // injected: the runtime itself reads the requested track after restoration.
 struct CdPart { const char* name; void (*state)(State&); };
 static constexpr CdPart cd_parts[] = {{"cdblock", cdblock_state}, {"cddrive", cddrive_state},

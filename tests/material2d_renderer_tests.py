@@ -32,7 +32,8 @@ incs = ('runtime/include', 'runtime/gpu', 'build/native/shaders', 'build/gen',
         'third_party/saturn-recomp/runtime/src/host')
 src = ('tests/material2d_renderer_tests.cpp', 'runtime/gpu/renderer.cpp',
        'runtime/gpu/letters.cpp', 'runtime/gpu/material2d.cpp',
-       'runtime/gpu/material2d_core.cpp', 'runtime/gpu/fsr1_filter.cpp')
+       'runtime/gpu/material2d_core.cpp', 'runtime/gpu/fsr1_filter.cpp',
+       'runtime/gpu/bars.cpp', 'runtime/gpu/between.cpp')
 exe = OUT / 'material2d_renderer_tests.exe'
 cmd = ['cl', '/nologo', '/std:c++20', '/EHsc', '/O2', '/utf-8', '/DNOMINMAX',
        '/D_CRT_SECURE_NO_WARNINGS', '/FIcompat.h', *('/I'+s for s in incs),

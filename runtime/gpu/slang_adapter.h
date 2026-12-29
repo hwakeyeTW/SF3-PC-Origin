@@ -30,7 +30,7 @@ public:
     void request(bool enabled, const std::map<std::string,float>& values={});
     SlangStatus status() const;
     bool set_param(uint64_t generation,const std::string& id,float value,bool exact_default=false);
-    ID3D11ShaderResourceView* render(ID3D11ShaderResourceView*,UINT sw,UINT sh,UINT tw,UINT th,uint64_t field);
+    ID3D11ShaderResourceView* render(ID3D11ShaderResourceView*,UINT sw,UINT sh,UINT tw,UINT th,uint64_t field,bool allow_activate=true);
     // Report unavailable capability without leaving a request pending.
     void unavailable(const char* reason);
     void shutdown();

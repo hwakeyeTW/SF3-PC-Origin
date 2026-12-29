@@ -4,7 +4,7 @@ cl /nologo /std:c++20 /EHsc /O2 /utf-8 /Iruntime/include /FIcompat.h /Fobuild/te
 python tests/media_audio.py EXE Media.txt DUMP VBLANK [FIELDS]
 python tests/media_audio.py EXE Media.txt DUMP VBLANK [FIELDS] --helper HELPER --game GAME.sf3 --force-exts
 
-Use a trusted --state-out SATSTATE v102 dump and its actual VBlank, from the
+Use a trusted --state-out SATSTATE v102 or v103 dump and its actual VBlank, from the
 same title and media. The CD audio queue must be idle. FIELDS defaults to
 1073; choose enough fields for two passes of track 2 plus some margin.
 --helper defaults to build/test_media.exe; --game defaults to the sibling
@@ -39,11 +39,12 @@ ROOT = Path(__file__).resolve().parents[1]
 CD_PARTS = (b'cdblock', b'cddrive', b'cdpos', b'cdfs')
 TITLE_IDS = ('sc1jp', 'sc2jp', 'sc3jp', 'scpjp')
 MAGIC = struct.pack('<8sI', b'SATSTATE', 102)
+MAGIC_CURRENT = struct.pack('<8sI', b'SATSTATE', 103)
 
 
 def state_parts(data):
-    if data[:12] != MAGIC:
-        raise ValueError('expected a version 102 state dump')
+    if data[:12] not in (MAGIC, MAGIC_CURRENT):
+        raise ValueError('expected a version 102 or 103 state dump')
     pos, parts = 12, {}
     while pos < len(data):
         n = data[pos]
@@ -58,6 +59,8 @@ def state_parts(data):
         pos += size
     if any(k not in parts for k in (*CD_PARTS, b'machine')):
         raise ValueError('required controller or machine part is missing')
+    if data[:12] == MAGIC_CURRENT and b'room' not in parts:
+        raise ValueError('version 103 room part is missing')
     return parts
 
 
@@ -227,6 +230,15 @@ def self_test():
         fails(state_parts, state + part(b'cdblock', b'test'))
         fails(state_parts, state + part(b'machine', machine))
         fails(state_parts, struct.pack('<8sI', b'SATSTATE', 101) + state[12:])
+        current = MAGIC_CURRENT + state[12:] + part(b'room', b'synthetic')
+        if state_identity(current, state_parts(current)) != (game_id, desc['scenario'], 123):
+            raise RuntimeError('version 103 title or clock test failed')
+        fails(state_parts, MAGIC_CURRENT + state[12:])  # room is mandatory in 103
+        fails(state_parts, struct.pack('<8sI', b'SATSTATE', 104) + current[12:])
+        # Upstream 102 snapshots can already contain the optional room part.
+        if b'room' not in state_parts(MAGIC + current[12:]):
+            raise RuntimeError('legacy 102 room part was not retained')
+
     unknown = MAGIC + chunks + part(b'machine', bytes(40))
     fails(state_identity, unknown, state_parts(unknown))
     fails(state_parts, MAGIC + chunks)

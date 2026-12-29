@@ -23,7 +23,7 @@ public:
     // Detail/render scale is never altered here.
     ScreenFilterResult draw(ID3D11RenderTargetView*,ID3D11ShaderResourceView*,
                             UINT sw,UINT sh,UINT native_rows,UINT w,UINT h,
-                            float across,int mode,bool legacy_smooth,SlangAdapter* slang=nullptr,uint64_t field=0);
+                            float across,int mode,bool legacy_smooth,SlangAdapter* slang=nullptr,uint64_t field=0,bool allow_activate=true);
 private:
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     Ptr<ID3D11DeviceContext> ctx_;
