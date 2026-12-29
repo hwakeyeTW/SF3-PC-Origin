@@ -1,5 +1,5 @@
 """Build-only by default. --run needs explicitly staged approved package root."""
-import argparse,os,subprocess,sys,tempfile
+import argparse,hashlib,os,subprocess,sys,tempfile
 from pathlib import Path
 R=Path(__file__).resolve().parents[1];os.chdir(R);sys.path.insert(0,str(R));import build
 p=argparse.ArgumentParser();p.add_argument('--run',type=Path);a=p.parse_args()
@@ -14,6 +14,8 @@ if a.run:
         bad=Path(td).resolve();assert bad.parent==o.resolve();dest=bad/'shader_runtime'/'librashader.dll';dest.parent.mkdir()
         blob=bytearray((a.run.resolve()/'shader_runtime'/'librashader.dll').read_bytes())
         assert len(blob)==7806464
+        assert hashlib.sha256(blob).hexdigest()=='2989939b157683b1e578ead3753bb59ddc11b626a59be1b0176b888effea715d'
+        duplicate=bad/'known-duplicate'/'librashader.dll';duplicate.parent.mkdir();duplicate.write_bytes(blob)
         blob[-1]^=1 # same-size tampered file, never execute
         dest.write_bytes(blob)
-        subprocess.check_call([str(o/'test.exe'),str(a.run.resolve()),str(missing),str(bad)])
+        subprocess.check_call([str(o/'test.exe'),str(a.run.resolve()),str(missing),str(bad),str(duplicate)])

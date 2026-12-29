@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "slang_runtime_policy.h"
 
 enum class SlangPhase { Original, Loading, Compiling, Ready, Active, Failed };
 struct SlangParam {
@@ -17,6 +18,8 @@ struct SlangStatus {
     bool requested=false, active=false;
     uint64_t generation=0, compile_count=0;
     std::string error;
+    SlangFailure failure=SlangFailure::None;
+    uint32_t win32_error=0;
     std::vector<SlangParam> params;
 };
 // All public methods are render-owner only. Worker never touches immediate context.

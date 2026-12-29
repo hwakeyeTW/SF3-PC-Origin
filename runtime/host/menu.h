@@ -46,6 +46,8 @@ std::wstring screen_name(int n);
 std::wstring screen_status();
 std::wstring screen_status_size();
 bool shader_params_ready();
+bool shader_runtime_help_available();
+void copy_runtime_help_url();
 bool shader_edit_live();
 bool shader_edit_begin();
 void shader_edit_finish(bool apply);

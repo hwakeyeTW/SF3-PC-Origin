@@ -31,7 +31,7 @@ void wait(SlangAdapter& a,SlangPhase phase){
 }
 int wmain(int argc,wchar_t** argv){
     try{
-        check(argc==4,"usage: test.exe valid-root missing-root tampered-root");
+        check(argc==5,"usage: test.exe valid-root missing-root tampered-root known-duplicate-dll");
         Gpu g;const UINT sw=32,sh=24,tw=64,th=48;Pixels p(sw*sh);for(UINT y=0;y<sh;y++)for(UINT x=0;x<sw;x++)p[y*sw+x]=0xff000000u|((x*7+40)&255)|(((y*9+30)&255)<<8)|(((x*5+y*3+50)&255)<<16);
         auto in=g.image(sw,sh,DXGI_FORMAT_R8G8B8A8_UNORM,&p,false);
         SlangAdapter a;check(a.open(g.dev.Get(),g.ctx.Get(),argv[1]),"open");a.request(true);check(a.status().requested&&!a.status().active,"initial loading");
@@ -80,13 +80,36 @@ int wmain(int argc,wchar_t** argv){
 
         a.request(false);a.shutdown();SlangAdapter missing;check(missing.open(g.dev.Get(),g.ctx.Get(),argv[2]),"missing root optional open");
         missing.request(true);auto end=std::chrono::steady_clock::now()+std::chrono::seconds(10);while(missing.status().phase!=SlangPhase::Failed&&std::chrono::steady_clock::now()<end)std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        check(missing.status().phase==SlangPhase::Failed&&!missing.render(in.srv.Get(),sw,sh,tw,th,0),"missing package safe fallback");
+        check(missing.status().phase==SlangPhase::Failed&&missing.status().failure==SlangFailure::Package&&!slang_runtime_help(missing.status().failure)&&!missing.render(in.srv.Get(),sw,sh,tw,th,0),"missing package safe fallback");
+        // Compare both old built-in effects at identical target dimensions.
+        for(int mode:{0,1}) {
+            g.ctx->ClearRenderTargetView(canvas.rt.Get(),black);
+            auto base=screen.draw(canvas.rt.Get(),in.srv.Get(),sw,sh,sh,63,51,1.34f,mode,false,nullptr,1);
+            auto before=g.read(canvas.tex.Get());
+            g.ctx->ClearRenderTargetView(canvas.rt.Get(),black);
+            auto fallback=screen.draw(canvas.rt.Get(),in.srv.Get(),sw,sh,sh,63,51,1.34f,mode,false,&missing,1);
+            check(!fallback.external&&fallback.effective==base.effective&&g.read(canvas.tex.Get())==before,
+                "failed runtime preserves previous built-in pixels");
+        }
         missing.shutdown();
         check(missing.open(g.dev.Get(),g.ctx.Get(),argv[3]),"tampered root optional open");missing.request(true);
         end=std::chrono::steady_clock::now()+std::chrono::seconds(10);while(missing.status().phase!=SlangPhase::Failed&&std::chrono::steady_clock::now()<end)std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        check(missing.status().phase==SlangPhase::Failed&&missing.status().compile_count==0&&!missing.render(in.srv.Get(),sw,sh,tw,th,0),"tampered DLL hash rejected before compile");
+        check(missing.status().phase==SlangPhase::Failed&&missing.status().failure==SlangFailure::Package&&!slang_runtime_help(missing.status().failure)&&missing.status().compile_count==0&&!missing.render(in.srv.Get(),sw,sh,tw,th,0),"tampered DLL hash rejected before compile");
+        missing.shutdown();
+        // Deliberately preload only a byte-exact approved DLL copy at a different
+        // path. This is not a malicious payload or system mutation.
+        HMODULE duplicate=LoadLibraryExW(argv[4],nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        check(duplicate!=nullptr,"preload known-good duplicate for identity negative");
+        check(missing.open(g.dev.Get(),g.ctx.Get(),argv[1]),"identity test optional open");missing.request(true);
+        end=std::chrono::steady_clock::now()+std::chrono::seconds(10);while(missing.status().phase!=SlangPhase::Failed&&std::chrono::steady_clock::now()<end)std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        check(missing.status().phase==SlangPhase::Failed&&missing.status().failure==SlangFailure::ModuleIdentity&&
+            missing.status().compile_count==0&&!slang_runtime_help(missing.status().failure)&&!missing.render(in.srv.Get(),sw,sh,tw,th,0),
+            "preloaded different file identity rejected before shader compilation");
+        missing.shutdown();FreeLibrary(duplicate);
+        check(missing.open(g.dev.Get(),g.ctx.Get(),argv[1]),"retry after duplicate release");missing.request(true);wait(missing,SlangPhase::Ready);
+        check(missing.render(in.srv.Get(),sw,sh,tw,th,1)&&missing.status().failure==SlangFailure::None,"approved module retry succeeded");
         missing.shutdown();check(!missing.open(nullptr,nullptr,argv[1]),"null device admission");missing.request(true);
         check(missing.status().phase==SlangPhase::Failed,"unsupported device visible failed status");missing.shutdown();
-        std::puts("PASS product adapter: CRT oracle, A/A, RGBA/BGRX, state sentinel, cancellation, parameter defaults, no rebuild, fractional crop, bounded/missing/tampered handling, in-flight shutdown/reopen and quarantine");return 0;
+        std::puts("PASS product adapter: CRT oracle, A/A, RGBA/BGRX, state sentinel, cancellation, parameter defaults, no rebuild, fractional crop, bounded/missing/tampered handling, in-flight shutdown/reopen, module identity negative/retry and quarantine");return 0;
     }catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}
 }

@@ -395,6 +395,28 @@ static bool screen_waiting_for_picture() {
     int scale = g_conf.detail ? g_conf.detail : (h + (int)g_native_rows - 1) / (int)g_native_rows;
     return g_rendered_scale != std::clamp(scale, 1, 8) || g_rendered_wide != g_conf.wide;
 }
+bool shader_runtime_help_available() {
+    const auto st=slang_status();
+    return st.requested && st.phase==SlangPhase::Failed && slang_runtime_help(st.failure);
+}
+void copy_runtime_help_url() {
+    if(!shader_runtime_help_available())return;
+    const SIZE_T bytes=sizeof kSlangRuntimeDownload;
+    HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,bytes);
+    if(mem) {
+        void* ptr=GlobalLock(mem);
+        if(ptr) {
+            memcpy(ptr,kSlangRuntimeDownload,bytes);GlobalUnlock(mem);
+            if(OpenClipboard(g_wnd)) {
+                if(EmptyClipboard()&&SetClipboardData(CF_UNICODETEXT,mem))mem=nullptr;
+                CloseClipboard();
+            }
+        }
+        if(mem)GlobalFree(mem);
+        else {osd(T(L"已複製 Microsoft 官方下載連結；安裝後請重新開啟遊戲"));return;}
+    }
+    osd(T(L"無法複製下載連結，請見安裝說明"));
+}
 std::wstring screen_status() {
     std::wstring s = T(L"全畫面狀態：");
     auto st=slang_status();
@@ -404,7 +426,11 @@ std::wstring screen_status() {
           case SlangPhase::Compiling: return s+T(L"編譯中，沿用原濾鏡");
           case SlangPhase::Ready: return s+T(L"等待安全畫格，沿用原濾鏡");
           case SlangPhase::Active: return s+(g_slang_committed==st.generation && g_screen_last.external ? T(L"實際啟用") : T(L"等待新畫面（離開暫停選單）"));
-          case SlangPhase::Failed: return s+T(L"套用失敗，保留原濾鏡");
+          case SlangPhase::Failed:
+            if(st.failure==SlangFailure::RuntimeMissing)return s+T(L"缺少 Visual C++ x64 執行環境，保留原濾鏡");
+            if(st.failure==SlangFailure::RuntimeOld)return s+T(L"Visual C++ x64 版本過舊，保留原濾鏡");
+            if(st.failure==SlangFailure::CompilerMissing)return s+T(L"缺少 Windows 著色器編譯元件，保留原濾鏡");
+            return s+T(L"套用失敗，保留原濾鏡");
           default: return s+T(L"載入中，沿用原濾鏡");
         }
     }
@@ -637,9 +663,9 @@ void party_open(bool alone) {
 // ---- the menu bar ------------------------------------------------------------------------------------------
 // Everything a mouse can reach at the top of the window, with the keys that do the same beside it.
 enum { ID_MENU = 100, ID_SHOT, ID_SHOTS, ID_DISC, ID_QUIT, ID_SPEED_KEY, ID_FULL, ID_SMOOTH, ID_SHARP, ID_WIDE, ID_NARROW, ID_WATER, ID_SMOOTH_CPU, ID_FACES, ID_TITLES, ID_JAPANESE, ID_CHINESE, ID_BOLD, ID_FONT_OTHER, ID_KEYS, ID_KEYS_DEFAULT, ID_TUNE, ID_PARTY, ID_KEEP, ID_GROWTH, ID_FIX, ID_BACKUPS, ID_QSAVE, ID_QLOAD, ID_QLAST, ID_NONE, ID_BLOOD, ID_UI_CHINESE, ID_UI_JAPANESE, ID_GUIDE, ID_CURSE, ID_FILL,
-       ID_SPEED = 1000, ID_WINDOW = 2000, ID_VOLUME = 3000, ID_DEAD = 4000, ID_DETAIL = 5000, ID_FONT = 900, ID_EXP = 6000, ID_GOLD = 7000, ID_FRIENDS = 8000, ID_ENEMY = 9000, ID_SKILL = 10000, ID_TEXTURE = 11000, ID_IMPORTED = 8100, ID_TEXTURE2D = 12000, ID_SCREEN_EFFECT = 13000, ID_SLANG = 13005, ID_SLANG_PARAMS = 13006, ID_SIXTY = 14000 };
+       ID_SPEED = 1000, ID_WINDOW = 2000, ID_VOLUME = 3000, ID_DEAD = 4000, ID_DETAIL = 5000, ID_FONT = 900, ID_EXP = 6000, ID_GOLD = 7000, ID_FRIENDS = 8000, ID_ENEMY = 9000, ID_SKILL = 10000, ID_TEXTURE = 11000, ID_IMPORTED = 8100, ID_TEXTURE2D = 12000, ID_SCREEN_EFFECT = 13000, ID_SLANG = 13005, ID_SLANG_PARAMS = 13006, ID_SLANG_RUNTIME_HELP = 13007, ID_SIXTY = 14000 };
 static_assert(ID_TEXTURE+2 < ID_TEXTURE2D && ID_TEXTURE2D+material_filter::Count-1 < ID_SCREEN_EFFECT &&
-              ID_SCREEN_EFFECT+2 < ID_SLANG && ID_SLANG < ID_SLANG_PARAMS && ID_SLANG_PARAMS < ID_SIXTY &&
+              ID_SCREEN_EFFECT+2 < ID_SLANG && ID_SLANG < ID_SLANG_PARAMS && ID_SLANG_PARAMS < ID_SLANG_RUNTIME_HELP && ID_SLANG_RUNTIME_HELP < ID_SIXTY &&
               ID_FRIENDS+3 < ID_IMPORTED && ID_IMPORTED+3 < ID_ENEMY, "native command IDs overlap");
 static const PadConf* g_pad_used = &g_conf.xbox;     // the kind of controller whose names the menus and notes give
 static std::vector<PadConf*> g_pads_here;       // the kinds that are connected
@@ -770,6 +796,7 @@ static void bar_fill(HMENU m, int which) {
             filter_group(T(L"全畫面濾鏡"), screen_name, screen_choice(), ids);
             add(ID_SLANG_PARAMS, T(L"Shader 參數…"));
             add(ID_NONE, screen_status());
+            if(shader_runtime_help_available())add(ID_SLANG_RUNTIME_HELP,T(L"複製 Microsoft x64 Runtime 下載連結"));
             if (auto size = screen_status_size(); !size.empty()) add(ID_NONE, size);
         }
         line();
@@ -884,6 +911,7 @@ static void bar_command(int id) {
     else if (id >= ID_TEXTURE2D && id < ID_TEXTURE2D + material_filter::Count) g_conf.texture2d = id - ID_TEXTURE2D;
     else if (id == ID_SCREEN_EFFECT + 2) screen_choose(2);
     else if (id == ID_SLANG) screen_choose(3);
+    else if (id == ID_SLANG_RUNTIME_HELP) copy_runtime_help_url();
     else if (id == ID_SLANG_PARAMS) {
         if(!menu_is_shader()) {
             if(shader_params_ready()) { menu_set(true); menu_show_shader(); }
@@ -1088,8 +1116,8 @@ static bool draw(bool timed) {
         prev = now;
         g_screen_last = now; g_screen_seen = now.source_w && now.source_h && now.target_w && now.target_h;
         auto st=slang_status(); static SlangStatus old; static bool old_external;
-        if(st.phase!=old.phase || st.generation!=old.generation || st.compile_count!=old.compile_count || st.requested!=old.requested || st.active!=old.active || now.external!=old_external) {
-            std::fprintf(stderr,"slang-screen: phase=%s requested=%d active=%d generation=%llu compile=%llu external=%d\n",slang_phase(st.phase),st.requested,st.active,(unsigned long long)st.generation,(unsigned long long)st.compile_count,now.external);
+        if(st.phase!=old.phase || st.generation!=old.generation || st.compile_count!=old.compile_count || st.requested!=old.requested || st.active!=old.active || st.failure!=old.failure || st.win32_error!=old.win32_error || now.external!=old_external) {
+            std::fprintf(stderr,"slang-screen: phase=%s requested=%d active=%d generation=%llu compile=%llu external=%d failure=%d win32_error=%u\n",slang_phase(st.phase),st.requested,st.active,(unsigned long long)st.generation,(unsigned long long)st.compile_count,now.external,(int)st.failure,st.win32_error);
             if(st.requested) osd(screen_status()); old=st; old_external=now.external;
         }
         if(!g_menu_open && st.requested && (st.phase==SlangPhase::Loading || st.phase==SlangPhase::Compiling || st.phase==SlangPhase::Ready)) osd(screen_status());

@@ -30,6 +30,7 @@ ranges = {'3d':range(ids['ID_TEXTURE'],ids['ID_TEXTURE']+3),
           'crt':range(ids['ID_SCREEN_EFFECT']+2,ids['ID_SCREEN_EFFECT']+3),
           'slang':range(ids['ID_SLANG'],ids['ID_SLANG']+1),
           'params':range(ids['ID_SLANG_PARAMS'],ids['ID_SLANG_PARAMS']+1),
+          'runtime_help':range(ids['ID_SLANG_RUNTIME_HELP'],ids['ID_SLANG_RUNTIME_HELP']+1),
           'refresh':range(ids['ID_SIXTY'],ids['ID_SIXTY']+2)}
 all_ids = [i for rr in ranges.values() for i in rr]
 insist(len(all_ids)==len(set(all_ids)) and ids['ID_TEXTURE2D']==12000 and ids['ID_SIXTY']==14000,
@@ -93,3 +94,20 @@ insist('cdrom_read_disc(150, raw)' in disc and 'cdrom_read(' not in disc,
        'legacy CUE identity uses raw original sector, not translated overlay')
 ast.parse(source('tests/menu.py'))
 print('PASS future menu QA script parses (not executed)')
+
+policy=source('runtime/gpu/slang_runtime_policy.h')
+load=body(adapter,'bool open(const fs::path& root)','bool ok(libra_error_t e)')
+insist(load.index('module_identities(file.h,sys,false)')<load.index('LoadLibraryExW')<load.index('same_identity(file.h,dll)')<load.index('GetProcAddress') and
+       'LOAD_LIBRARY_SEARCH_SYSTEM32);' in load and 'win32_error=GetLastError();' in load and
+       'LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR' not in load and 'module_identities(file.h,sys,true)' in load,
+       'verified file identity pre/post admission; exact System32-only loader')
+copy=body(window,'void copy_runtime_help_url()','std::wstring screen_status() {')
+insist('if(!shader_runtime_help_available())return;' in copy and 'SetClipboardData(CF_UNICODETEXT,mem)' in copy and
+       'kSlangRuntimeDownload' in copy and all(s not in copy for s in ('ShellExecute','CreateProcess','WinHttp','URLDownload')) and
+       'https://aka.ms/vc14/vc_redist.x64.exe' in policy and
+       window.count('copy_runtime_help_url();')==1 and menu.count('copy_runtime_help_url();')==1,
+       'only explicit native and overlay copy actions, official fixed x64 URL, no auto launch')
+insist('SlangFailure::RuntimeMissing' in window and 'SlangFailure::RuntimeOld' in window and
+       'SlangFailure::CompilerMissing' in window and 'shader_runtime_help_available()' in menu and
+       'slang_runtime_help(st.failure)' in window and 's.win32_error=p.win32_error' in adapter,
+       'typed, evidence-limited shared Runtime diagnosis and D3D compiler distinction')

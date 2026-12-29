@@ -13,7 +13,7 @@
 
 // ---- the rows ------------------------------------------------------------------------------------------------------
 enum Row { M_BACK, M_QSAVE, M_QLOAD, M_FULL, M_KEYS, M_QUIT, M_WINDOW, M_WIDE, M_DETAIL, M_TEXTURE2D, M_TEXTURE, M_SIXTY, M_FILTER, M_SHADER_PARAMS, M_WATER, M_FILL,
-           M_SPEED_ON, M_SPEED, M_ENEMY, M_SMOOTH, M_VOLUME, M_LANG, M_FONT, M_BOLD, M_UI, M_ROWS, TUNE = 100, UNIT = 200, SHADER = 1000 };      // TUNE + TuneRow, UNIT + UnitRow
+           M_SPEED_ON, M_SPEED, M_ENEMY, M_SMOOTH, M_VOLUME, M_LANG, M_FONT, M_BOLD, M_UI, M_SHADER_RUNTIME_HELP, M_ROWS, TUNE = 100, UNIT = 200, SHADER = 1000 };      // TUNE + TuneRow, UNIT + UnitRow
 enum Kind { SWITCH, PICK, STEP, SLIDE, DO };
 namespace { struct Card { const wchar_t* title; int col; std::vector<int> rows; }; }
 static std::vector<Card> g_shader_cards;
@@ -21,7 +21,7 @@ static const std::vector<Card>& cards(int tab) {
     if(tab==TAB_SHADER) return g_shader_cards;
     static const std::vector<Card> all[] = {
         {{L"", 0, {M_BACK, M_QSAVE, M_QLOAD, M_FULL, M_KEYS, M_QUIT}}},
-        {{L"顯示", 0, {M_FULL, M_WINDOW, M_WIDE}}, {L"修正", 0, {M_WATER, M_FILL}}, {L"繪圖", 1, {M_DETAIL, M_TEXTURE2D, M_TEXTURE, M_SIXTY, M_FILTER, M_SHADER_PARAMS}}},
+        {{L"顯示", 0, {M_FULL, M_WINDOW, M_WIDE}}, {L"修正", 0, {M_WATER, M_FILL}}, {L"繪圖", 1, {M_DETAIL, M_TEXTURE2D, M_TEXTURE, M_SIXTY, M_FILTER, M_SHADER_PARAMS, M_SHADER_RUNTIME_HELP}}},
         {{L"速度", 0, {M_SPEED_ON, M_SPEED, M_ENEMY, M_SMOOTH}}, {L"聲音", 1, {M_VOLUME}}},
         {{L"遊戲文字", 0, {M_LANG, M_FONT, M_BOLD}}, {L"選單與視窗", 1, {M_UI}}},
         {{L"戰鬥獲得", 0, {TUNE + T_EXP, TUNE + T_GOLD, TUNE + T_FRIENDS, TUNE + T_SKILL}}, {L"進度", 0, {TUNE + T_MONEY, TUNE + T_UNITS, TUNE + T_FIELD}},
@@ -35,7 +35,7 @@ static const std::vector<Card>& cards(int tab) {
 static Kind kind(int id) {
     if(id>=SHADER) return id<SHADER+3 ? DO : STEP;
     switch (id) {
-    case M_BACK: case M_QSAVE: case M_QLOAD: case M_KEYS: case M_QUIT: case M_SHADER_PARAMS: case TUNE + T_UNITS: case TUNE + T_FIELD: case TUNE + T_RESET: case TUNE + T_BACKUPS: case UNIT + U_HEAL: case UNIT + U_BACK: return DO;
+    case M_BACK: case M_QSAVE: case M_QLOAD: case M_KEYS: case M_QUIT: case M_SHADER_PARAMS: case M_SHADER_RUNTIME_HELP: case TUNE + T_UNITS: case TUNE + T_FIELD: case TUNE + T_RESET: case TUNE + T_BACKUPS: case UNIT + U_HEAL: case UNIT + U_BACK: return DO;
     case M_FULL: case M_WATER: case M_FILL: case M_SPEED_ON: case M_SMOOTH: case M_BOLD:
     case TUNE + T_KEEP: case TUNE + T_GROWTH: case TUNE + T_FIX: case TUNE + T_CURSE: case TUNE + T_BLOOD: return SWITCH;
     case M_WIDE: case M_TEXTURE: case M_SIXTY: case M_ENEMY: case M_LANG: case M_UI: case TUNE + T_GOLD: case TUNE + T_FRIENDS: case TUNE + T_SKILL: case TUNE + T_ENEMIES: return PICK;
@@ -44,6 +44,7 @@ static Kind kind(int id) {
     return STEP;
 }
 static std::wstring name(int id) {
+    if(id==M_SHADER_RUNTIME_HELP)return T(L"複製 Microsoft x64 Runtime 下載連結");
     static const wchar_t* const n[M_ROWS] = {L"繼續遊戲", L"即時存檔", L"即時讀檔", L"全螢幕", L"按鍵設定", L"結束遊戲", L"視窗大小", L"畫面比例", L"內部解析度", L"2D 素材濾鏡", L"3D 材質濾鏡", L"畫面更新", L"全畫面濾鏡", L"Shader 參數…", L"水面修正", L"攻擊畫面填滿",
                                              L"倍速", L"倍速數值", L"敵方回合加速", L"減少停頓", L"音量", L"語言", L"中文字型", L"字型加粗", L"語言"};
     if(id>=SHADER) return shader_edit_name(id-SHADER);
@@ -82,6 +83,7 @@ static Choice state(int id) {
     case M_TEXTURE: at(g_conf.texture, 3); break;
     case M_SIXTY: at(g_conf.sixty, 2); break;
     case M_FILTER: c.text=screen_name(screen_choice()); break;
+    case M_SHADER_RUNTIME_HELP: if(!shader_runtime_help_available())c.off=T(L"目前沒有確認 Runtime 缺少或過舊"); break;
     case M_SHADER_PARAMS: if(!shader_params_ready()) c.off=T(L"Shader 尚未啟用，無法調整參數"); break;
     case M_WATER: at(g_conf.water, 2); break;
     case M_FILL: at(g_conf.fill, 2); break;
@@ -114,6 +116,7 @@ static std::wstring about(int id) {                 // in plain words what it do
     case M_TEXTURE: return T(L"立體模型與地面的貼圖。逐點和原版一樣，平滑是柔和的漸層，智慧放大會重畫成乾淨的線條");
     case M_SIXTY: return T(L"60 張：遊戲本身不變，兩張之間補畫一張，動作更順，電腦的負擔也較重");
     case M_TEXTURE2D: return T(L"套用在合成前適用的 2D 素材；保留原有透明與圖層順序。");
+    case M_SHADER_RUNTIME_HELP: return T(L"僅在需要時複製 Microsoft 官方 x64 下載連結；不自動下載或安裝");
     case M_FILTER: case M_SHADER_PARAMS: {
         auto status=screen_status(), size=screen_status_size();
         return size.empty()?status:status+L" / "+size;
@@ -268,6 +271,7 @@ static void press(int id) {                         // OK, or a click on the who
     const Choice c = state(id);
     if (id == M_QLOAD ? c.off != nullptr : c.off && id != TUNE + T_MONEY && id != TUNE + T_ENEMIES) { osd(id == M_QLOAD ? T(L"還沒有即時存檔") : id == TUNE + T_UNITS || id >= UNIT ? T(L"進入遊戲後才能調整") : id == TUNE + T_FIELD ? field_exp_said(0) : c.off); return; }
     switch (id) {
+    case M_SHADER_RUNTIME_HELP: copy_runtime_help_url(); return;
     case M_SHADER_PARAMS: menu_show_shader(); return;
     case M_TEXTURE2D: g_conf.texture2d=(g_conf.texture2d+1)%material_filter::Count; return;
     case M_FILTER: screen_choose((screen_choice()+1)%4); return;
