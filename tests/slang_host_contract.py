@@ -101,6 +101,10 @@ insist(load.index('module_identities(file.h,sys,false)')<load.index('LoadLibrary
        'LOAD_LIBRARY_SEARCH_SYSTEM32);' in load and 'win32_error=GetLastError();' in load and
        'LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR' not in load and 'module_identities(file.h,sys,true)' in load,
        'verified file identity pre/post admission; exact System32-only loader')
+compile=body(adapter,'Result compile(Job job)','void run()')
+insist(compile.index('verified(root,preset_rel')<compile.index('a.open(root)') and
+       compile.index('verified(root,source_rel')<compile.index('a.open(root)'),
+       'fixed package inputs checked before optional dependency diagnosis')
 copy=body(window,'void copy_runtime_help_url()','std::wstring screen_status() {')
 insist('if(!shader_runtime_help_available())return;' in copy and 'SetClipboardData(CF_UNICODETEXT,mem)' in copy and
        'kSlangRuntimeDownload' in copy and all(s not in copy for s in ('ShellExecute','CreateProcess','WinHttp','URLDownload')) and

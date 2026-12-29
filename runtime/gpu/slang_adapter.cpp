@@ -239,11 +239,12 @@ struct SlangAdapter::Impl {
         r.error="runtime or preset failed verification";
         auto c=std::make_unique<Chain>();c->api=std::make_unique<Api>();auto& a=*c->api;
         Handle preset_file,source_file;
-        if(!a.open(root)){r.failure=a.failure;r.win32_error=a.win32_error;
-            r.error="shader runtime load rejected";return r;}
+        // Verify all fixed package inputs before dependency diagnosis.
         r.failure=SlangFailure::Package;
         if(!verified(root,preset_rel,preset_file,94,"51bdf93aa6e3dd8605bf1c2b19af1f511672b53f3551d8de1041e02a7bbf9610")||
            !verified(root,source_rel,source_file,9540,"e382eec413c2acf5d03cce65d447347553032acf2e550826d0142a9c51d559ef"))return r;
+        if(!a.open(root)){r.failure=a.failure;r.win32_error=a.win32_error;
+            r.error="shader runtime load rejected";return r;}
         r.failure=SlangFailure::General;publish_phase(job.generation,SlangPhase::Compiling);
         {std::lock_guard lock(mu);++count;}
         auto path=utf8(root/preset_rel);libra_shader_preset_t preset=nullptr;

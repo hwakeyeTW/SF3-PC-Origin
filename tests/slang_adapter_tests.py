@@ -18,4 +18,7 @@ if a.run:
         duplicate=bad/'known-duplicate'/'librashader.dll';duplicate.parent.mkdir();duplicate.write_bytes(blob)
         blob[-1]^=1 # same-size tampered file, never execute
         dest.write_bytes(blob)
+        for rel in ('shaders/screen/crt-lottes/crt/crt-lottes.slangp','shaders/screen/crt-lottes/crt/shaders/crt-lottes.slang'):
+            target=bad/rel;target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes((a.run.resolve()/rel).read_bytes())
         subprocess.check_call([str(o/'test.exe'),str(a.run.resolve()),str(missing),str(bad),str(duplicate)])
