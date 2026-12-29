@@ -1,0 +1,29 @@
+librashader 0.12.1 — optional D3D11 C API runtime
+==================================================
+
+The independently loaded librashader.dll is distributed under the upstream MPL-2.0 alternative (upstream dual MPL-2.0 OR GPL-3.0-only). The C API header used by SF3 is MIT (Copyright 2022 chyyran). The corresponding original license texts are in LICENSE-MPL-2.0.md and C-HEADER-MIT.txt.
+
+Exact source and build
+- Public upstream release: https://github.com/SnowflakePowered/librashader/releases/tag/librashader-v0.12.1
+- Annotated tag librashader-v0.12.1: a29edc6bcd5750afaff67420ff523bf401fd596c
+- Corresponding complete, unmodified source: https://github.com/SnowflakePowered/librashader/tree/07ac790cdb9826f37cf8e1daf5011f03e3c4daa7
+- Exact tree: 7e1c4bde7aac95bdb62b0624ddb8e8bb33a76871
+- Fixed Cargo.lock: https://github.com/SnowflakePowered/librashader/blob/07ac790cdb9826f37cf8e1daf5011f03e3c4daa7/Cargo.lock
+  SHA-256 8c694b51d7b079f5136fd06b24b8e7712463d958219bf101b2cd95198228b3f9
+- Built from this source, not a downloaded upstream binary. Rust 1.101.0 (commit 4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25), Cargo 1.101.0, MSVC 14.44.35207, x86_64-pc-windows-msvc.
+- Official Rust toolchain artifacts: https://static.rust-lang.org/dist/2026-12-24/channel-rust-stable.toml
+- Build command (no source patches):
+  cargo build --package librashader-capi --target x86_64-pc-windows-msvc --profile optimized --locked --no-default-features --features runtime-d3d11
+  Copy target/x86_64-pc-windows-msvc/optimized/librashader_capi.dll as librashader.dll.
+- ABI 2 / API 5. DLL 7,806,464 bytes, SHA-256 2989939b157683b1e578ead3753bb59ddc11b626a59be1b0176b888effea715d.
+
+Corresponding third-party source and notices
+- BUILD-INVENTORY.json lists exact versions, public original source archive URLs and checksums of the 143 registry packages actually compiled, the 10 upstream workspace units, source license declarations/choices, and preserved third-party notices. It is a conservative build-set inventory, not a binary-specific linked SBOM.
+- THIRD-PARTY-NOTICES.txt provides license and attribution texts, including original pinned upstream notices and native source notice comments, referenced by text IDs in BUILD-INVENTORY.json.
+- MPL dependencies persy 1.7.1 and smartstring 1.0.1 source are available in their exact corresponding registry archives recorded in BUILD-INVENTORY.json; for other dependencies use the same index and verify the supplied package checksum.
+- Rust standard-library exact source: https://github.com/rust-lang/rust/tree/4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25/library ; RUST-COPYRIGHT-LIBRARY.html is the original Rust 1.101.0 library-specific copyright document.
+- CRT-Lottes preset and shader: https://github.com/libretro/slang-shaders/tree/16d0b66f03744185bdeb674e068f7702047942e6/crt . Author Timothy Lottes declared the shader public domain; original declaration and exact identities are retained in shaders/screen/crt-lottes/. No external shader include or LUT is required.
+- Microsoft Visual C++ v14 x64 Redistributable (14.44.35207 or newer) is an optional system prerequisite for CRT-Lottes. Official installer: https://aka.ms/vc14/vc_redist.x64.exe . On confirmed missing or old runtime the in-game/native menu can copy the official URL to the clipboard; no browser launch, automatic download, or installation. Install manually and restart the game. Other failures are reported separately; the prior screen filter remains usable.
+
+繁體中文：以上索引提供完整固定原始碼的公開取得位置、建置方式、依賴與授權聲明。CRT-Lottes 為選用功能，若缺少 Microsoft 執行階段請自行安裝；遊戲仍可使用其他濾鏡。
+日本語：上記の索引は固定された対応ソースの公開取得先、ビルド方法、依存関係、ライセンスの情報です。CRT-Lottes は任意の機能です。Microsoft ランタイムが不足している場合はご自身で導入してください。他のフィルターでゲームを続けられます。

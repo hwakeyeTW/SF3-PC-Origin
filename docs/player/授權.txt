@@ -15,5 +15,9 @@
 ・點陣字為 Fusion Pixel Font（SIL Open Font License 1.1），見 lang\font12-OFL.txt；
   它收錄的 Ark Pixel、Cubic 11、Galmuri 字型授權見 licenses 資料夾。
 ・轉換程式附帶 Python（PSF License），見 converter\python\LICENSE.txt。
+・AMD FidelityFX FSR1（MIT）及 MMPX（MIT）用於 2D 材質濾鏡，見 licenses\AMD-FidelityFX-FSR1.txt、licenses\MMPX.txt。
+・CRT-Lottes Shader 採作者 Timothy Lottes 的公有領域聲明；原始 Shader、單一 preset 與聲明見 shaders\screen\crt-lottes\。
+・選用的 librashader 0.12.1 DLL 採 MPL-2.0，C API header 採 MIT。shader_runtime\SOURCE.txt 提供固定原始碼及編譯方式，LICENSE-MPL-2.0.md 與 C-HEADER-MIT.txt 為原始授權聲明。
+  同目錄的 BUILD-INVENTORY.json 索引實際建置所用的外部套件及來源、THIRD-PARTY-NOTICES.txt 收錄對應授權及著作權聲明，RUST-COPYRIGHT-LIBRARY.html 為 Rust 函式庫授權資料。建置集合並不等同於精確的二進位連結清單。
 ・繁體中文譯文以陳志東的中文化為底，2026 年對照日文原文重新校訂。
   原譯的權利屬於原譯者，不屬於上面任何一種授權，請勿用於商業用途。

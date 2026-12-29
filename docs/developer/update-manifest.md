@@ -11,8 +11,7 @@ is supported. The published version/tag is a separate release decision.
 package directory, requires the pinned shader runtime, verifies the curated files,
 and independently compares the archive payload to the source and manifest.
 Never package private pictures or game data. The DLL license/source notice, shader
-notice, AMD MIT notice and MMPX license are kept explicitly; a formal distribution
-requires dependency and license review.
+notice, AMD MIT notice and MMPX license are kept explicitly. The C API header MIT notice, conservative actual-build dependency/notice index and Rust library-specific copyright material are explicitly managed shader_runtime/ payloads; they are verified by the same existing manifest schema. A formal distribution requires dependency and license review.
 
 The manifest is a canonical UTF-8 LF file (not a signature):
 

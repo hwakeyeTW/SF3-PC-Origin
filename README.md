@@ -58,6 +58,8 @@
 「全畫面濾鏡」可選關閉（清晰點陣）、關閉（柔化，維持原設定）、CRT 掃描線或 CRT-Lottes。兩個「關閉」選項都不套用新增後處理，只保留原有顯示縮放方式。CRT 為掃描線效果，不是完整映像管模擬；尺寸不適用時沿用原有顯示方式，不會降低內部解析度或縮小原有的顯示範圍。遊戲內選單與視窗「畫面」選單會顯示實際啟用／回退原因、來源及目標尺寸和兩軸倍率；暫停時調整內部解析度，須離開選單讓遊戲繪製下一張畫面。遊戲內文字亦屬最終畫面，程式的原生選單不受此效果影響。2D 素材的 EASU 及 RCAS 選項與全畫面濾鏡相互獨立。
 
 CRT-Lottes 是可選的 CRT 風格 Shader，提供掃描線、曲面、遮罩、亮度等可調效果。第一次選擇時在背景載入與編譯，原效果仍會繼續顯示；準備好後自動套用，不需要重新啟動遊戲。遊戲內及視窗選單會區分選擇與實際生效狀態。啟用後可開啟 Shader 參數，調整時即時預覽，使用套用保存、取消復原、重設回到預設值；調整參數不需重新編譯。若元件缺失、載入失敗或尺寸不適用，會沿用原濾鏡。這是全畫面效果，不影響 2D／3D 材質濾鏡的獨立設定。
+
+CRT-Lottes 是選用功能，需要 Windows 系統可載入 Microsoft Visual C++ v14 x64 Redistributable（版本至少 14.44.35207）。若確認執行階段缺少或版本過舊，遊戲會保留原濾鏡，並在畫面選單提供「複製 Microsoft x64 Runtime 下載連結」；這只會將 Microsoft 官方網址複製到剪貼簿，不會開啟瀏覽器或自動下載、安裝。請自行開啟 https://aka.ms/vc14/vc_redist.x64.exe 安裝最新版 x64 執行階段，再結束並重新開啟遊戲。其他載入失敗不一定與執行階段有關；本程式不會修改系統，也不會以內附 Python 的 DLL 取代此系統依賴。官方說明：https://learn.microsoft.com/zh-tw/cpp/windows/latest-supported-vc-redist 。
 「水面修正」預設開啟：原版的船底永遠畫在海面前，看起來像浮在空中；開啟後水面下的部分會沉入海水（`runtime/gpu/water.cpp`，以貼圖內容辨認）。
 「攻擊畫面填滿（去除上下黑邊）」預設關閉（原版）：攻擊畫面原本只露出一條（第一部 24 到 215 行，第二部 36 到 203 行，第三部與特典光碟 44 到 195 行），但遊戲其實把 240 行的天空、地面與模型都算好了，只在顯示時裁掉；開啟後由繪圖程式打開裁切，同一個鏡頭多看到上下的部分，地圖、城鎮、劇情與動畫不變，設定本身不寫進遊戲記憶體（`runtime/gpu/bars.cpp`；遊戲會略過完全落在窄帶外的多邊形，由 `runtime/core/hooks.cpp` 在原有的攔截點留下，不必重新轉換光碟；以攻擊畫面的程式 X014 辨認；無視窗時用 `--fill 0|1`，測試 `tests/fill.py [舊版.exe]`）。
 存檔位置有兩個：主機記憶體（依部數約 5 到 9 份）與記憶卡匣（約 20 到 39 份），在教會「記録」時由遊戲詢問，檔案是 `saves/` 裡的 `SF3.bup` 與 `SF3-cart.bup`。
@@ -204,4 +206,5 @@ MIT 授權**不包含**下列內容，它們照各自的授權，或屬於各自
 - [sfiii-native](https://github.com/mattkuhnQAAI/sfiii-native)（MIT，SFIII Native contributors）：另一個《Shining Force III》PC 版專案。修正硬體層的問題（光碟讀取、DMA、除法器、SCU DSP、備份記憶卡匣）時參考過它公開的修正，授權全文在 `docs/licenses/sfiii-native.txt`。轉換器、繪圖、翻譯與介面是本專案自己做的。
 - `tests/oracle/saturnrecomp/`：saturn-recomp（MIT）的 SH-2 直譯器，只用來測試。
 - `lang/font12.bin`：[Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font)（SIL OFL 1.1，見 `lang/font12-OFL.txt`；它收錄的 Ark Pixel、Cubic 11、Galmuri 授權在 `docs/licenses/`）。
+- [librashader](https://github.com/SnowflakePowered/librashader/tree/07ac790cdb9826f37cf8e1daf5011f03e3c4daa7)（獨立載入的 DLL 採 MPL-2.0，C API header 採 MIT）：固定原始碼、編譯方式及第三方授權索引見 [SOURCE.txt](third_party/librashader/SOURCE.txt)，完整授權文字與原始碼取得資訊隨玩家套件的 shader_runtime/ 提供。CRT-Lottes 著者 Timothy Lottes 的公有領域聲明保留於 shaders/screen/crt-lottes/。AMD FidelityFX FSR1（MIT）與 MMPX（MIT）授權亦隨套件附上。
 - 繁體中文譯文（`lang/*.zh-TW.txt`、`converter/retold.tsv`，以及 `runtime/native/save_names.inc` 裡的中文人名）以陳志東的中文化為底，2026 年對照日文重新校訂。原譯的權利屬於原譯者，請勿用於商業用途。

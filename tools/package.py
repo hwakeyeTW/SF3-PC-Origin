@@ -82,7 +82,9 @@ def shader_files(dll):
              (*preset, 'manifest.json', 'CRT-LOTTES-NOTICE.txt')}
     paths[str(dll)] = 'shader_runtime/librashader.dll'
     paths['third_party/librashader/LICENSE-MPL-2.0.md'] = 'shader_runtime/LICENSE-MPL-2.0.md'
-    paths['third_party/librashader/README.md'] = 'shader_runtime/SOURCE.txt'
+    paths['third_party/librashader/SOURCE.txt'] = 'shader_runtime/SOURCE.txt'
+    for name in ('C-HEADER-MIT.txt', 'BUILD-INVENTORY.json', 'THIRD-PARTY-NOTICES.txt', 'RUST-COPYRIGHT-LIBRARY.html'):
+        paths['third_party/librashader/' + name] = 'shader_runtime/' + name
     return paths
 
 
