@@ -15530,7 +15530,7 @@
       "crate_sha256": "3b9b39299b249ad65f3b7e96443bad61c02ca5cd3589f46cb6d610a0fd6c0d6a",
       "source": "https://static.crates.io/crates/sptr/sptr-0.3.2.crate",
       "declared_license": "MIT OR Apache-2.0",
-      "elected_license": "MIT",
+      "elected_license": "Apache-2.0",
       "source_repository": "https://github.com/Gankra/sptr",
       "source_commit": "e59792814876b4948279ec3121921fbe827b1077",
       "source_subdirectory": "",
@@ -15538,10 +15538,27 @@
       "registry_notices": [],
       "pinned_upstream_notices": [],
       "source_notice_comments": [],
-      "notice_status": "declared SPDX; exact published source has no standalone licence document or identifiable copyright line",
+      "notice_status": "Explicit SPDX license declaration; canonical full standard text supplied. No original standalone license/NOTICE or source copyright attribution found in the examined pinned repository or crate. No copyright holder or year asserted.",
       "build_directory_observation": {
         "target": true,
         "host": false
+      },
+      "upstream_manifest_declaration": {
+        "url": "https://github.com/Gankra/sptr/blob/e59792814876b4948279ec3121921fbe827b1077/Cargo.toml",
+        "git_blob": "6eb67e0e8fe5e1384b80a54496c4b62dfb9f83bb",
+        "sha256": "5b0a31f0a9d41e64fea52fae884f74a931cfd3800cdaf4967a2031e24d55b0a4",
+        "declared_license": "MIT OR Apache-2.0",
+        "authors_field_present": false,
+        "same_original_crate_manifest": true
+      },
+      "canonical_standard_license": {
+        "spdx_id": "Apache-2.0",
+        "spdx_list_release": "v3.26.0",
+        "source_url": "https://github.com/spdx/license-list-data/blob/8a04f0303d95c4f932210b118588c662665bd383/text/Apache-2.0.txt",
+        "git_blob": "137069b823873b8bcf42979bcf8e9371052d26a2",
+        "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+        "text_id": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+        "scope": "Unaltered canonical standard-license text, not an original upstream notice or assertion of an unknown copyright holder. Any sample copyright placeholders are retained verbatim as template text."
       }
     },
     {
@@ -15946,10 +15963,27 @@
       "registry_notices": [],
       "pinned_upstream_notices": [],
       "source_notice_comments": [],
-      "notice_status": "declared SPDX; exact published source has no standalone licence document or identifiable copyright line",
+      "notice_status": "Explicit SPDX license declaration; canonical full standard text supplied. No original standalone license/NOTICE or source copyright attribution found in the examined pinned repository or crate. No copyright holder or year asserted.",
       "build_directory_observation": {
         "target": true,
         "host": false
+      },
+      "upstream_manifest_declaration": {
+        "url": "https://github.com/chyyran/vec_extract_if_polyfill/blob/11267b12cc4ec3350026bd496654eb17746eaed6/Cargo.toml",
+        "git_blob": "c0b86ce23aafb5c6c75fb8bf5f4c90570c25a53b",
+        "sha256": "bc8e5d699d5160115f50c7d507846049293c77d4ddb1b381c85fb6fd5cec6e17",
+        "declared_license": "MIT",
+        "authors_field_present": false,
+        "same_original_crate_manifest": true
+      },
+      "canonical_standard_license": {
+        "spdx_id": "MIT",
+        "spdx_list_release": "v3.26.0",
+        "source_url": "https://github.com/spdx/license-list-data/blob/8a04f0303d95c4f932210b118588c662665bd383/text/MIT.txt",
+        "git_blob": "fc2cf8e6b667b752cf62d1306521071db34c0a63",
+        "sha256": "6d7c9e9d7d12c8d3753bdb24417b84819ba4d6c2f025c37948113d86dc81eef9",
+        "text_id": "6d7c9e9d7d12c8d3753bdb24417b84819ba4d6c2f025c37948113d86dc81eef9",
+        "scope": "Unaltered canonical standard-license text, not an original upstream notice or assertion of an unknown copyright holder. Any sample copyright placeholders are retained verbatim as template text."
       }
     },
     {
@@ -19351,6 +19385,7 @@
     "6cf74bc4a7e65bd4b6b792f996493058d9adc542e28774ccca0bcf974eae89cb",
     "6d2955afb9ece0c3bd2c9b5b9c0b109b7825305e9daafbae800a8643608fc1f6",
     "6d458f7593c3b0a3995215b4aeb7d9e67c4511712a380b3bbaaa8c30e6b1e9c2",
+    "6d7c9e9d7d12c8d3753bdb24417b84819ba4d6c2f025c37948113d86dc81eef9",
     "6d8b9e632da59952ac0eff803f934cd861aa7a2a4c7091bf8c76774e0d9a3f01",
     "6df43f6f4b5d4587f3d8d71e45532c688fd168afa5fe89d571cb32fa09c4ef51",
     "6e0e4edfaf4b6ec96f70262e7f8d6cff3fa7344f901b1d68508a994c871e3ed6",
