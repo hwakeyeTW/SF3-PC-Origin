@@ -332,6 +332,7 @@ void sat_fatal(const char* fmt, ...) {
     }
     std::fflush(stderr);
     host_fatal(what);
+    sf3_host_finish();
     std::_Exit(1);
 }
 
@@ -762,6 +763,7 @@ int saturn_main(const SaturnConfig& cfg) {
     state_finish();
     std::fflush(stderr);
     std::fflush(stdout);
+    sf3_host_finish();
 #ifdef SF3_NATIVE
     sf3_finish_switch();            // no game or save writers remain active
 #endif

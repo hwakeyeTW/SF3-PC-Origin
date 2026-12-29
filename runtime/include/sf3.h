@@ -25,6 +25,7 @@ void sf3_force_enemy_speed(int percent);    // --enemy-speed, for headless tests
 int  sf3_turn();                            // whose turn it is in a battle, the unit's number, or -1 (turn.cpp)
 bool sf3_enemy_turn();                      // an enemy has its turn, and nobody is talking
 void sf3_host_start(SaturnConfig& cfg);     // before anything else, with a window
+void sf3_host_finish();                     // join the host window before final process exit
 void sf3_force_speed(int percent);         // --speed, for headless tests
 void sf3_video_line(int line);              // the raster is at the start of a line of the picture
 extern bool g_sf3_gpu_shots;                // --gpu-shots SCALE: --shot's pictures by our renderer too, gpu-N.png

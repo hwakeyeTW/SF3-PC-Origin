@@ -91,7 +91,7 @@ bool metadata(const SlangParam& p) {
 }
 bool value_ok(const SlangParam& p,float value) {
     if(!std::isfinite(value)||value<p.minimum||value>p.maximum)return false;
-    if(value==p.initial)return true; // original preset defaults may be off-step
+    if(value==p.initial || value==p.maximum)return true; // defaults and the inclusive endpoint may be off-grid
     double n=(double(value)-p.minimum)/p.step;
     return std::abs(n-std::round(n))<=1e-4;
 }

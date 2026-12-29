@@ -52,7 +52,11 @@ int wmain(int argc,wchar_t** argv){
         check(!a.set_param(id-1,"brightBoost",0),"stale slider");check(!a.set_param(id,"brightBoost",0.023f),"off-step rejection");
         check(a.set_param(id,"brightBoost",0),"brightness setter");auto dark=g.read(a.render(in.srv.Get(),sw,sh,tw,th,1));
         check(std::all_of(dark.begin(),dark.end(),[](auto c){return c==0xff000000u;}),"zero brightness independent black oracle");
-        check(a.set_param(id,"brightBoost",1,true),"reset");check(a.set_param(id,"warpX",warp->initial,true),"off-grid default reset");
+        check(a.set_param(id,"brightBoost",1,true),"reset");check(a.set_param(id,"warpX",warp->maximum),"inclusive warp maximum");
+        auto endpoint=a.status();auto set_warp=std::find_if(endpoint.params.begin(),endpoint.params.end(),[](auto& x){return x.id=="warpX";});
+        check(set_warp!=endpoint.params.end()&&set_warp->value==warp->maximum,"inclusive maximum getter");
+        check(a.render(in.srv.Get(),sw,sh,tw,th,1),"maximum warp draw");
+        check(a.set_param(id,"warpX",warp->initial,true),"off-grid default reset");
         check(g.read(a.render(in.srv.Get(),sw,sh,tw,th,1))==original&&a.status().compile_count==old,"parameter reset no compile");
         check(a.set_param(id,"shape",0),"shape boundary");check(a.render(in.srv.Get(),sw,sh,tw,th,1),"shape boundary draw");check(a.set_param(id,"shape",2,true),"shape reset");
         Pixels bg=p;for(auto& c:bg)c=(c&0xff00ff00u)|((c&255u)<<16)|((c>>16)&255u);

@@ -31,8 +31,8 @@ RAM, media, saves, material coverage, priority, or internal render scale.
 
 ## Runtime and diagnostics
 
-The native picture menu and in-game menu expose the same three whole-screen
-choices. The status reflects the effective last picture, with a waiting status
+The native picture menu and in-game menu expose the same three legacy
+whole-screen choices, plus the optional Slang preset. The status reflects the effective last picture, with a waiting status
 when paused changes require a fresh composed frame. F12 reads the actual
 backbuffer after the display stage and host UI; `--gpu-shots` reads the
 pre-display renderer output.
@@ -56,3 +56,15 @@ FSR service tests also cover source identity/dimensions, no aliasing,
 two-stage 2x+2x materials, invalid result clearing and all three RCAS strengths
 so removing the screen feature cannot accidentally remove material support.
 No game or player data is required.
+
+## Optional Slang screen preset
+
+The existing clear/soft and native CRT routes remain unchanged. The optional `SlangAdapter` is limited to the pinned, stateless SDR CRT-Lottes profile (one pass; no external include, LUT, history or feedback). `third_party/librashader/README.md` and `shaders/screen/crt-lottes/manifest.json` specify the exact runtime and source. The C header is MIT; the separated DLL is chosen MPL-2.0. No arbitrary preset or DLL import is supported.
+
+A bounded worker verifies the fixed catalog and runtime, prepares a D3D11 chain on a clean deferred context, finishes its command list and hands the newest generation to the render owner. Initialization is submitted before the first trial draw. The active chain and its runtime parameters stay render-owned; stale requests cannot activate. Compilation is not a gameplay pause or restart. Frame calls record on a separate deferred context and preserve the host immediate context state when submitted. The composed SRV is processed into a private integer-sample output before exact pixel copy into the original floating viewport (clipping/overscan, no extra scaling); host D2D UI is drawn afterwards. Existing material filtering, geometry and priority are unaffected. Invalid or excessive requests fall back to the original display route; unsupported or missing DLLs do not block the game. The upstream shared disk cache stays disabled.
+
+The parameter UI uses the effective preset defaults, limits, step and runtime getter/setter. The genuine default and inclusive maximum may be off-grid. Editing is admitted after the current chain has successfully presented a frame. Edits take effect on the existing chain, not by compiling a new chain. The separate versioned `shader-settings.ini` is player-owned; it is neither part of the package nor an updater-managed file. Apply queues a save only after a successful external-filter Present for its unchanged generation and parameter revision; a dedicated bounded writer reports the durable result. Cancel or leaving the preview without applying restores the previous values. A failed or unsupported profile is preserved. Shutdown drains the writer and joins the shader worker before process exit.
+
+For isolated QA, `SF3_TEST_SLANG_TIMING=1` records fresh successful Present times, composed source/client/viewport, generation and external status, and independently delayed screen-stage GPU timestamps. Missing, disjoint, ring-full, and unresolved tail measurements are explicitly labeled and not zero-time results. The first successfully presented external frame is recorded separately with request and Present QPC; steady-state cadence must not exclude the activation boundary from cold-request analysis. CPU draw submission time is not GPU execution time, and the legacy VDP GPU aggregate is not mapped to screen-stage frames.
+
+The local QA package adds the fixed DLL, MPL notice/source reference and curated preset files. A formally distributed package requires the dynamic managed-file update contract, full native dependency/source/notice audit and clean Windows runtime-dependency verification. The former fixed-inventory updater is not bypassed.
