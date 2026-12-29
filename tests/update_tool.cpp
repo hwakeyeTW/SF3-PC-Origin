@@ -2,6 +2,7 @@
 #include "../runtime/native/update.h"
 #include "../runtime/native/update_source.h"
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <vector>
@@ -73,7 +74,10 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 4 || !fs::is_regular_file(".update-fixture")) return 1;
     const std::wstring mode = argv[3];
     if (mode == L"policy") return policy() ? 0 : 8;
-    if (mode == L"recover") return update_begin() ? 0 : 2;
+    if (mode == L"recover" || mode == L"recover-new" || mode.starts_with(L"recover-cut-"))
+        return update_begin([&](const char* where){std::wstring w(where,where+std::strlen(where));
+            if(mode==L"recover-cut-"+w)std::exit(9);
+        },mode==L"recover-new"?"1.0.2":nullptr) ? 0 : 2;
     if (mode == L"look-ja") g_ui = 1;
     UpdateWork work;
     int downloads=0;
@@ -101,7 +105,17 @@ int wmain(int argc, wchar_t** argv) {
     work.cancelled = [&] { return (mode == L"cancel" && downloads) ||
         (mode == L"cancel-unpacked" && unpacked) || (mode == L"cancel-boundary" && committing) || (mode == L"cancel-commit" && committing && fs::exists("update/swapping")); };
     work.unpack = [&](const fs::path& zip, const fs::path& to) {
+        std::ofstream("unpack-called").put('1');
         bool ok=unpack(argv[1],argv[2],zip,to);
+        if(ok&&mode.starts_with(L"stage-")){
+            const auto staged=to/L"games/sc1jp.json";
+            if(mode==L"stage-modified")std::ofstream(staged,std::ios::binary|std::ios::trunc)<<"tampered";
+            else if(mode==L"stage-missing"){if(!fs::remove(staged))return false;}
+            else if(mode==L"stage-extra")std::ofstream(to/L"unknown.txt",std::ios::binary)<<"unknown";
+            else if(mode==L"stage-hardlink"){
+                if(!fs::remove(staged)||!CreateHardLinkW(staged.c_str(),L"settings.ini",nullptr))return false;
+            }
+        }
         unpacked=ok; return ok;
     };
     work.progress = [&](int v) { if(v<0 || v>100) bad_progress=true; };
@@ -109,9 +123,15 @@ int wmain(int argc, wchar_t** argv) {
     work.started = [&] {
         if (mode == L"interrupt") std::exit(9);
         if (mode == L"cancel-commit" && !work.cancelled()) return false;
-        return mode != L"broken";
+        return mode != L"broken" && mode != L"cut-rollback-step";
     };
     work.abort_started = [] {};
+    work.admission_refused=[](bool block,bool reopen){std::ofstream("admission-refused")<<block<<reopen;};
+    work.cutpoint=[&](const char* where){
+        std::wstring w(where,where+std::strlen(where));
+        if(mode==L"cut-"+w || (mode.starts_with(L"partial-")&&w==L"partial-replace"))std::exit(9);
+    };
+    work.partial_replace=[&](const char* where){std::wstring w(where,where+std::strlen(where));return mode==L"partial-"+w;};
     Release release;
     const auto status = update_look(work, release);
     if (status != UPDATE_NEW) {
@@ -137,5 +157,6 @@ int wmain(int argc, wchar_t** argv) {
     const bool ok=update_do(work,release,error);
     if(held!=INVALID_HANDLE_VALUE) CloseHandle(held);
     if(bad_progress) return 8;
+    if(!ok)std::wcerr << error << L"\n";
     return ok ? 0 : 2;
 }

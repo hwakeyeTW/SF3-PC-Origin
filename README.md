@@ -15,7 +15,7 @@
 
 設定在啟動器旁的 `settings.ini`，四部共用 `saves/`，截圖在 `screenshots/`。
 
-**線上更新：** v1.0.0 起在啟動器按「檢查更新…」，選「立即檢查更新」。畫面會顯示本 Fork 的正式新版資訊，確認後才下載及套用。「開啟程式時自動檢查新版」預設關閉。更新前請先在遊戲內存檔並備份整個安裝資料夾；舊版若沒有本 Fork 更新器，或無法辨識 `hwakeye-mod` 發行通道（即使顯示相同版號），請依[安裝說明](docs/player/安裝說明.txt)手動安裝完整套件，保留已匯入作品及存檔，不使用上游更新器。更新只替換程式套件檔案，不會替你重新匯入遊戲。
+**線上更新：** 從 v1.0.0／v1.0.1 升級到包含 package.manifest 的版本，需依[安裝說明](docs/player/安裝說明.txt)首次手動安裝至全新目錄並移轉玩家資料，不可直接覆寫。之後可從啟動器檢查更新（自動檢查預設關閉）。新版更新器僅管理發行套件檔案的增刪改，若列管檔已修改、缺少或有未列管同名檔則停止，不改玩家資料。保留備份，勿使用上游更新器。
 
 **從舊版升級：** 先在遊戲內存檔、結束程式並備份整個安裝資料夾，別只依賴舊即時存檔。從 v1.0.0 更新到 v1.0.1，這次的繁中修正不需要重新匯入或編譯任何作品。如果仍有 v1.0.0 以前匯入、尚未套用當時修正的第二部、第三部或特典，請在「重新轉換…」選「從本機資料重新編譯…」，不需原盤；第一部可略過。舊分層目錄先移轉。若原本只用上游版搭配映像遊玩，請從原盤或完整映像匯入一次。
 
@@ -118,14 +118,14 @@ CRT-Lottes 是可選的 CRT 風格 Shader，提供掃描線、曲面、遮罩、
 | 匯入格式、讀取與拒絕不正確資料 | 依 [test_media.py](tests/test_media.py) 檔頭在 Windows x64 開發者命令提示字元編出 `build/test_media.exe`，再跑 `python -X utf8 tests/test_media.py build/test_media.exe` |
 | CD 音訊測試工具本身的判讀 | `python -X utf8 tests/media_audio.py --self-test`；這不會啟動遊戲或測到實際播放 |
 | 原生 EXE 拒絕不支援的 `--coverage` | `python -B tests/test_coverage.py build/native/native.exe`；被測 EXE 應回傳 2，不建立或覆寫報告；測試通過時腳本回傳 0 |
-| 更新器選版、套用與保留玩家檔案 | 依 [update.py](tests/update.py) 檔頭編出 `build/update-tests-d/update_tool.exe`，再跑 `python -X utf8 tests/update.py build/update-tests-d/update_tool.exe`。以共用更新核心和合成資料測試，不連 GitHub、不發布版本；也可依檔頭附加的套件參數，核對實際完整 ZIP 能否由已安裝的更新器解開，這不等於真實線上升級。 |
+| 更新器選版、套用與保留玩家檔案 | 依 [update.py](tests/update.py) 檔頭建置並執行合成交易測試。另依 [package_manifest_python.py](tests/package_manifest_python.py) 及 [update_manifest.cpp](tests/update_manifest.cpp) 執行雙語言清單與 ZIP 准入測試；故障注入是交易核心測試，不連線、不啟動真實新版 EXE、不代表實際線上更新。 |
 | 日文 UI 翻譯與格式 | `python -X utf8 tests/ui.py` |
 | 2D 素材濾鏡與解碼合成測試 | `python -B -X utf8 tests/material2d.py`（Windows x64、Visual Studio C++ 工具鏈；不需遊戲或 GPU） |
 | 2D 材質標記、色盤變動與 GPU 資源生命週期 | `python -B -X utf8 tests/material2d_renderer_tests.py`（Windows、D3D11；合成資料，不需遊戲） |
 | 全畫面濾鏡原生模組 | `python -B -X utf8 tests/screen_filter.py --run`（Windows、D3D11；使用合成資料，不開啟遊戲視窗） |
 | CPU 轉換結果 | `tests/run_cpu.bat`：產生隨機程式，對照轉換碼、內建與另一套直譯器。 |
 
-**批次匯入的 Launcher 測試**需要 Windows 與乾淨的玩家套件目錄（不是 ZIP），不需原盤。先使用 `python -X utf8 build.py native` 及 `python -X utf8 tools/package.py` 建置；不要使用擺有玩家資料的 `dist/SF3-PC-Origin`。以下命令在暫存副本操作真正的 Launcher，以合成 CUE 替代玩家資料，僅替換 SH-2 編譯回呼；它不是四片實盤轉換證明。
+**批次匯入的 Launcher 測試**需要 Windows 與乾淨的玩家套件目錄（不是 ZIP），不需原盤。先使用 `python -X utf8 build.py native` 及 `python -X utf8 tools/package.py --librashader-dll <已驗證的 librashader.dll>` 建置；不要使用擺有玩家資料的 `dist/SF3-PC-Origin`。以下命令在暫存副本操作真正的 Launcher，以合成 CUE 替代玩家資料，僅替換 SH-2 編譯回呼；它不是四片實盤轉換證明。
 
 ```powershell
 python -X utf8 tests/convert_all.py --package dist/SF3-PC-Origin
