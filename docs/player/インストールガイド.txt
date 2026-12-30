@@ -4,7 +4,7 @@ SF3-PC-Origin インストールガイド
 
 1. 用意するもの
 ---------------
-・Windows 10 または 11（64 ビット）、Direct3D 11 対応のグラフィックス、書き込み可能なフォルダー。
+・Windows 11（64 ビット、動作確認環境）、Direct3D 11 対応のグラフィックス、書き込み可能なフォルダー。
 ・任意の CRT-Lottes：CRT-Lottes は任意の機能で、Windows から読み込める Microsoft Visual C++ v14 x64 Redistributable（14.44.35207 以上）が必要です。ランタイムの不足または古いバージョンが確認された場合、元のフィルターを維持し、画面メニューに「Microsoft x64 Runtime のダウンロードリンクをコピー」が表示されます。これは Microsoft 公式 URL をクリップボードにコピーするだけです。ブラウザーを開いたり、自動でダウンロード・インストールしたりしません。https://aka.ms/vc14/vc_redist.x64.exe をご自身で開き、最新の x64 ランタイムをインストールしてからゲームを終了し、再起動してください。その他の読み込みエラーはランタイムに起因するとは限りません。同梱の Python の DLL はシステム依存関係の代わりにはなりません。公式情報：https://learn.microsoft.com/ja-jp/cpp/windows/latest-supported-vc-redist 。
 ・正式なプレイヤー用パッケージは本フォークの GitHub Releases（https://github.com/hwakeyeTW/SF3-PC-Origin/releases）で配布します。この版のタグは hwakeye-mod-v1.0.1、ファイル名は SF3-PC-Origin-hwakeye-mod-v1.0.1.zip です。GitHub の「Source code」や「Download ZIP」はソースコードで、そのままでは遊べません。上流版の配布パッケージとも異なります。プレイヤー用パッケージには Python が含まれており、別途インストールする必要はありません。
 ・ご自身が正規に所有する、次のいずれかの未改変の日本版ディスク、またはその完全な CUE/BIN イメージ。4 枚をそろえる必要はありません。

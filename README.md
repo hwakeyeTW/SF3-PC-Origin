@@ -191,7 +191,7 @@ python -X utf8 tests/play.py - qa-boot 120 "20:C" 60
 
 ## 需要什麼
 
-玩：Windows 10／11（64 位元）、支援 Direct3D 11 的顯示卡、自己的日文版光碟或映像檔。
+玩：Windows 11（64 位元，測試環境）、支援 Direct3D 11 的顯示卡、自己的日文版光碟或映像檔。
 編譯：Visual Studio 2022（或 Build Tools）的 C++ 工具、Python（開發時用 3.14）。版本庫裡沒有任何遊戲的程式、圖像、音樂或影片，也沒有轉換後的檔案；請不要散布 `.sf3`、`.faces` 與 `build/scNjp/` 的內容。
 
 尚未測試：AMD 顯示卡、含音樂軌的實體光碟機讀取（映像檔與掛載的光碟機已測）、由人從頭玩到尾。
