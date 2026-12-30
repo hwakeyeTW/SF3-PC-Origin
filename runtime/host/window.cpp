@@ -795,6 +795,7 @@ static void bar_fill(HMENU m, int which) {
             const int ids[] = {ID_SHARP, ID_SMOOTH, ID_SCREEN_EFFECT + 2, ID_SLANG};
             filter_group(T(L"全畫面濾鏡"), screen_name, screen_choice(), ids);
             add(ID_SLANG_PARAMS, T(L"Shader 參數…"));
+            EnableMenuItem(m, ID_SLANG_PARAMS, MF_BYCOMMAND | (shader_params_ready() ? MF_ENABLED : MF_GRAYED));
             add(ID_NONE, screen_status());
             if(shader_runtime_help_available())add(ID_SLANG_RUNTIME_HELP,T(L"複製 Microsoft x64 Runtime 下載連結"));
             if (auto size = screen_status_size(); !size.empty()) add(ID_NONE, size);
