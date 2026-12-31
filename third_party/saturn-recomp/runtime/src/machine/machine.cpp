@@ -28,6 +28,7 @@
 // activates its module, and throws back to its own loop, which calls the
 // entry on a fresh host stack: the old program's C++ frames do not pile up
 // under the new one.
+#include "room.h"
 #include "saturn.h"
 #include "saturn/coverage.h"
 #include "sf3.h"
@@ -332,6 +333,7 @@ void sat_fatal(const char* fmt, ...) {
     }
     std::fflush(stderr);
     host_fatal(what);
+    sf3_host_finish();
     std::_Exit(1);
 }
 
@@ -667,6 +669,7 @@ void sh2_program_start(SH2Context& c, uint32_t addr) {
     if (c.cpu != 0) sat_fatal("the slave started a program at %08X", addr);
     ++g_starts;
     smpc_reset();
+    room_start();                               // SF3-PC-Origin
     sat_note("program start %d at %08X (r4 %08X, r5 %08X)", g_starts, addr, c.r[4], c.r[5]);
     throw ProgramStart{addr};
 }
@@ -762,6 +765,7 @@ int saturn_main(const SaturnConfig& cfg) {
     state_finish();
     std::fflush(stderr);
     std::fflush(stdout);
+    sf3_host_finish();
 #ifdef SF3_NATIVE
     sf3_finish_switch();            // no game or save writers remain active
 #endif

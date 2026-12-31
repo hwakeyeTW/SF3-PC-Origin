@@ -1,5 +1,6 @@
 // Fork update transaction, used unchanged by both the player and the offline test adapter.
 #include "update.h"
+#include "update_manifest.h"
 #include "version.h"
 #include "config.h"
 #include <bcrypt.h>
@@ -18,9 +19,11 @@ namespace fs = std::filesystem;
 namespace {
 constexpr wchar_t kExe[] = L"SF3-PC-Origin.exe";
 constexpr wchar_t kDir[] = L"update";
-constexpr char kOwner[] = "SF3-PC-Origin update transaction 1\n";
-constexpr char kJournal[] = "SF3_UPDATE_TXN_1";
-constexpr char kDone[] = "SF3_UPDATE_COMMITTED_1\n";
+constexpr char kOwner[] = "SF3-PC-Origin update transaction 2\n";
+constexpr char kJournal[] = "SF3_UPDATE_TXN_2";
+constexpr char kDone[] = "SF3_UPDATE_COMMITTED_2\n";
+constexpr wchar_t kManifest[] = L"package.manifest";
+constexpr size_t kManifestCap = 64u << 10, kJournalCap = 512u << 10;
 constexpr uint64_t kExpanded = 300u << 20;
 
 std::wstring wide(const std::string& s) {
@@ -89,7 +92,14 @@ bool safe(const fs::path& name) {
     for (const auto& part : name) {
         const auto& s = part.native();
         if (s.empty() || s == L"." || s == L".." || s.back() == L'.' || s.back() == L' ' ||
-            s.find_first_of(L":\\/\r\n\t") != s.npos || kind(p /= part) == Kind::Bad) return false;
+            s.find_first_of(L":\\/\r\n\t*?\"<>|") != s.npos || kind(p /= part) == Kind::Bad) return false;
+        if (kind(p) != Kind::Missing) {
+            WIN32_FIND_DATAW f{};
+            HANDLE h=FindFirstFileW(p.c_str(),&f);
+            if(h==INVALID_HANDLE_VALUE) return false;
+            FindClose(h);
+            if(s!=f.cFileName || (f.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DEVICE))) return false;
+        }
         if (p != d / name && kind(p) == Kind::File) return false;
     }
     return true;
@@ -101,56 +111,6 @@ bool parents(const fs::path& n) {
     std::error_code ec;
     fs::create_directories(here() / p, ec);
     return !ec && safe(p) && kind(here() / p) == Kind::Dir;
-}
-// Keep this exact inventory matched with converter/update.py. No journal or unpack
-// callback is trusted to broaden the set. Variable names identify a Python ABI.
-const std::set<std::wstring>& required() {
-    static const auto files = []{
-        std::set<std::wstring> f = {
-            kExe, L"使用說明.txt", L"安裝說明.txt", L"使い方.txt", L"インストールガイド.txt", L"授權.txt", L"ライセンス.txt",
-            L"lang/font12-OFL.txt", L"lang/font12.bin", L"games/portraits.json",
-            L"converter/python/python.exe", L"converter/python/python3.dll", L"converter/python/LICENSE.txt",
-            L"licenses/SF3-PC-Origin.txt", L"licenses/saturn-recomp.txt", L"licenses/saturn-recomp-third-party.txt",
-            L"licenses/musashi.txt", L"licenses/softfloat.txt", L"licenses/font-ark-pixel-OFL.txt",
-            L"licenses/font-cubic-11-OFL.txt", L"licenses/font-galmuri.txt", L"licenses/sfiii-native.txt"
-        };
-        for (auto t : {L"sc1jp",L"sc2jp",L"sc3jp",L"scpjp"}) {
-            f.emplace(std::wstring(L"games/") + t + L".json");
-            f.emplace(std::wstring(L"lang/") + t + L".zh-TW.txt");
-        }
-        for (auto t : {L"convert",L"analyze",L"emit",L"native",L"isa",L"image",L"media",L"faces",L"blood",L"portraits",L"update",L"say"})
-            f.emplace(std::wstring(L"converter/") + t + L".py");
-        return f;
-    }();
-    return files;
-}
-const std::wregex& python_name() {
-    static const std::wregex p(L"converter/python/(python3[0-9]{1,2})\\.(dll|zip|_pth)");
-    return p;
-}
-bool managed(const std::wstring& n) {
-    if (required().count(n)) return true;
-    static const std::set<std::wstring> optional = {
-        L"converter/python/vcruntime140.dll", L"converter/python/vcruntime140_1.dll",
-        L"converter/python/_socket.pyd", L"converter/python/select.pyd", L"converter/python/_multiprocessing.pyd",
-        L"converter/python/_queue.pyd", L"converter/python/_overlapped.pyd", L"converter/python/_asyncio.pyd",
-        L"converter/python/_ctypes.pyd", L"converter/python/unicodedata.pyd"
-    };
-    static const std::wregex ffi(L"converter/python/libffi[-0-9]*\\.dll");
-    return optional.count(n) || std::regex_match(n, python_name()) || std::regex_match(n, ffi);
-}
-bool managed_dir(const std::wstring& n) {
-    return n == L"games" || n == L"lang" || n == L"licenses" || n == L"converter" || n == L"converter/python";
-}
-bool complete(const std::set<std::wstring>& names) {
-    if (!std::includes(names.begin(), names.end(), required().begin(), required().end())) return false;
-    std::map<std::wstring, std::set<std::wstring>> abi;
-    for (const auto& n : names) {
-        if (!managed(n)) return false;
-        std::wsmatch m;
-        if (std::regex_match(n, m, python_name())) abi[m[1].str()].insert(m[2].str());
-    }
-    return abi.size() == 1 && abi.begin()->second == std::set<std::wstring>{L"dll",L"zip",L"_pth"};
 }
 std::vector<int> numbers(std::string_view v) {
     std::vector<int> a;
@@ -176,20 +136,73 @@ struct Sha {
 bool hex(const std::string& s) {
     return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == s.npos;
 }
-std::string hash(const fs::path& n) {
-    if (!safe(n) || kind(here() / n) != Kind::File) return {};
-    std::ifstream f(here() / n, std::ios::binary);
-    if (!f.is_open()) return {};
-    Sha sha; char b[65536];
-    while (f.read(b, sizeof b).gcount()) if (!sha.add(b, (size_t)f.gcount())) return {};
-    return f.eof() && !f.bad() ? sha.end() : std::string{};
+using update_manifest::Entry;
+using update_manifest::Manifest;
+struct Proof { uint64_t size=0; std::string sha="-"; };
+bool same(const Proof& a,const Proof& b) { return a.size==b.size && a.sha==b.sha; }
+bool absent(const Proof& a) { return a.sha=="-"; }
+Proof proof_of(std::string_view b) { Sha h; if(!h.add(b.data(),b.size())) return {0,{}}; return {b.size(),h.end()}; }
+Proof proof_of(const Entry& e) { return {e.size,e.sha256}; }
+struct ReadHandle {
+    HANDLE h=INVALID_HANDLE_VALUE;
+    ~ReadHandle(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}
+};
+bool read_file(const fs::path& n,Proof& proof,std::string* data=nullptr,size_t cap=kExpanded) {
+    if(!safe(n) || kind(here()/n)!=Kind::File) return false;
+    ReadHandle f;
+    f.h=CreateFileW((here()/n).c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(f.h==INVALID_HANDLE_VALUE || !GetFileInformationByHandle(f.h,&info) ||
+       (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_DEVICE)) ||
+       info.nNumberOfLinks!=1) return false;
+    uint64_t size=(uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
+    if(size>cap) return false;
+    if(data) {data->clear();data->reserve((size_t)size);}
+    Sha sha; char buf[65536];uint64_t total=0;
+    for(;;) {
+        DWORD got=0;
+        if(!ReadFile(f.h,buf,sizeof buf,&got,nullptr))return false;
+        if(!got)break;
+        if(got>size-total || !sha.add(buf,got))return false;
+        total+=got;if(data)data->append(buf,got);
+    }
+    BY_HANDLE_FILE_INFORMATION last{};
+    if(total!=size || !GetFileInformationByHandle(f.h,&last) || last.nNumberOfLinks!=1 ||
+       CompareFileTime(&last.ftLastWriteTime,&info.ftLastWriteTime) ||
+       last.nFileSizeHigh!=info.nFileSizeHigh || last.nFileSizeLow!=info.nFileSizeLow ||
+       !safe(n)) return false;
+    ReadHandle again;
+    again.h=CreateFileW((here()/n).c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                       nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    BY_HANDLE_FILE_INFORMATION identity{};
+    if(again.h==INVALID_HANDLE_VALUE||!GetFileInformationByHandle(again.h,&identity)||
+       identity.dwVolumeSerialNumber!=info.dwVolumeSerialNumber||identity.nFileIndexHigh!=info.nFileIndexHigh||
+       identity.nFileIndexLow!=info.nFileIndexLow||identity.nNumberOfLinks!=1||
+       (identity.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DEVICE|FILE_ATTRIBUTE_DIRECTORY)))return false;
+    proof={size,sha.end()};return hex(proof.sha);
+}
+bool matches(const fs::path& n,const Proof& want) {
+    if(absent(want))return safe(n) && kind(here()/n)==Kind::Missing;
+    Proof got;return read_file(n,got,nullptr,(size_t)want.size) && same(got,want);
+}
+bool regular(const fs::path& n) {
+    if(!safe(n)||kind(here()/n)!=Kind::File)return false;
+    ReadHandle f;f.h=CreateFileW((here()/n).c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+        nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    BY_HANDLE_FILE_INFORMATION i{};
+    return f.h!=INVALID_HANDLE_VALUE && GetFileInformationByHandle(f.h,&i) &&
+        !(i.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DEVICE)) && i.nNumberOfLinks==1;
 }
 bool text_is(const fs::path& n, const std::string& t) {
-    if (!safe(n) || kind(here() / n) != Kind::File) return false;
-    std::ifstream f(here() / n, std::ios::binary);
-    std::string b(t.size(), '\0');
-    return f.read(b.data(), b.size()) && b == t && f.peek() == EOF && !f.bad();
+    Proof got;std::string b;
+    return read_file(n,got,&b,t.size()) && b==t;
 }
+bool read_manifest(const fs::path& n,Manifest& m) {
+    Proof p;std::string raw;
+    return read_file(n,p,&raw,kManifestCap)&&update_manifest::parse(raw,m);
+}
+fs::path name_path(const std::string& s) {return fs::path(wide(s));}
 bool put(const fs::path& n, const std::string& text, bool* created=nullptr) {
     if (created) *created=false;
     if (!safe(n) || kind(here() / n) != Kind::Missing) return false;
@@ -200,176 +213,394 @@ bool put(const fs::path& n, const std::string& text, bool* created=nullptr) {
     return !std::fclose(f) && ok;
 }
 bool move_new(const fs::path& from, const fs::path& to) {
-    return safe(from) && safe(to) && parents(to) && kind(here() / from) == Kind::File &&
+    return safe(from) && safe(to) && parents(to) && regular(from) &&
            kind(here() / to) == Kind::Missing &&
            MoveFileExW((here() / from).c_str(), (here() / to).c_str(), MOVEFILE_WRITE_THROUGH);
 }
 bool erase_file(const fs::path& n) {
     if (!safe(n)) return false;
     auto k = kind(here() / n);
-    return k == Kind::Missing || (k == Kind::File && DeleteFileW((here() / n).c_str()));
+    return k == Kind::Missing || (k == Kind::File && regular(n) && DeleteFileW((here() / n).c_str()));
 }
 fs::path fresh(const fs::path& n) { return fs::path(kDir) / L"new" / n; }
 fs::path old(const fs::path& n) { return fs::path(kDir) / L"old" / n; }
 fs::path marker() { return fs::path(kDir) / L"owned"; }
 fs::path journal() { return fs::path(kDir) / L"swapping"; }
 fs::path committed() { return fs::path(kDir) / L"committed"; }
-struct Inventory { std::vector<fs::path> files, dirs; };
-bool collect(const fs::path& base, const fs::path& rel, Inventory& out) {
-    fs::path n = rel.empty() ? base : base / rel;
-    if (!safe(n) || kind(here() / n) != Kind::Dir) return false;
-    std::error_code ec;
-    fs::directory_iterator it(here() / n, ec), end;
-    for (; !ec && it != end; it.increment(ec)) {
-        const auto q = rel / it->path().filename(), full = base / q;
-        if (!safe(full) || out.files.size() + out.dirs.size() >= 160) return false;
-        auto k = kind(here() / full);
-        if (k == Kind::Dir) {
-            if (!managed_dir(q.generic_wstring()) || !collect(base, q, out)) return false;
-            out.dirs.push_back(full);
-        } else if (k == Kind::File && managed(q.generic_wstring())) out.files.push_back(full);
-        else return false;
-    }
-    return !ec;
+using Files = std::map<fs::path,Proof>;
+struct Step { fs::path name; char op; Proof before,after; };
+struct Plan { Manifest from,to; std::vector<Step> steps; std::string bytes; };
+struct Inventory { std::vector<fs::path> files,dirs; };
+std::string fold(std::string s) {
+    for(char& c:s)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
+    return s;
 }
-bool owned_inventory(Inventory& out) {
-    if (!safe(kDir) || kind(here() / kDir) != Kind::Dir || !text_is(marker(), kOwner)) return false;
-    std::error_code ec;
-    fs::directory_iterator it(here() / kDir, ec), end;
-    for (; !ec && it != end; it.increment(ec)) {
-        const auto name = it->path().filename(), n = fs::path(kDir) / name;
-        if (!safe(n)) return false;
-        auto k = kind(here() / n);
-        if (k == Kind::Dir && (name == L"new" || name == L"old")) {
-            if (!collect(n, {}, out)) return false;
-            out.dirs.push_back(n);
-        } else if (k == Kind::File &&
-                   (name == L"owned" || name == L"release.zip" || name == L"swapping" ||
-                    name == L"swapping.new" || name == L"committed" || name == L"committed.new")) {
-            out.files.push_back(n);
-        } else return false;
-    }
-    return !ec;
+std::string row(const Step& s) {
+    auto part=[](const Proof& p){return absent(p)?std::string("-\t-"):std::to_string(p.size)+"\t"+p.sha;};
+    return std::string(1,s.op)+"\t"+narrow(s.name.generic_wstring())+"\t"+part(s.before)+"\t"+part(s.after)+"\n";
 }
-// No broad recursive deletion. Do a full preflight; keep the journal until
-// known staged/backup files and directories have been removed successfully.
-bool tidy() {
-    Inventory a;
-    if (!owned_inventory(a)) return false;
-    for (auto& n : a.files) if (n != journal() && n != marker() && n != committed() && !erase_file(n)) return false;
-    for (auto& n : a.dirs) {
-        if (!safe(n) || (kind(here() / n) != Kind::Missing && !RemoveDirectoryW((here() / n).c_str()))) return false;
+bool make_plan(Plan& p) {
+    auto from=numbers(p.from.version),to=numbers(p.to.version);
+    if(from.empty()||to.empty()||from>=to)return false;
+    // Check aliases and file/directory collisions across the two independently
+    // valid inventories (including case-only ancestor changes).
+    std::map<std::string,std::string> spellings;
+    std::set<std::string> leaves,dirs;
+    for(auto m:{&p.from,&p.to})for(const auto& [name,e]:m->files) {
+        auto n=name;
+        for(bool leaf=true;;leaf=false) {
+            auto k=fold(n);
+            auto [i,new_name]=spellings.emplace(k,n);
+            if(!new_name&&i->second!=n)return false;
+            if(leaf){if(dirs.count(k))return false;leaves.insert(k);}
+            else {if(leaves.count(k))return false;dirs.insert(k);}
+            auto cut=n.rfind('/');if(cut==std::string::npos)break;n.resize(cut);
+        }
     }
-    if (!erase_file(journal()) || !erase_file(committed()) || !erase_file(marker())) return false;
-    return !!RemoveDirectoryW((here() / kDir).c_str());
+    std::set<std::string> names;
+    for(auto m:{&p.from,&p.to})for(const auto& [name,e]:m->files)names.insert(name);
+    p.steps.clear();
+    auto make=[&](const std::string& name) {
+        auto a=p.from.files.find(name),b=p.to.files.find(name);
+        Proof before=a==p.from.files.end()?Proof{}:proof_of(a->second);
+        Proof after=b==p.to.files.end()?Proof{}:proof_of(b->second);
+        return Step{name_path(name),absent(before)?'N':absent(after)?'D':same(before,after)?'S':'R',before,after};
+    };
+    for(const auto& name:names)if(name!="SF3-PC-Origin.exe")p.steps.push_back(make(name));
+    auto oldm=proof_of(p.from.raw),newm=proof_of(p.to.raw);if(!hex(oldm.sha)||!hex(newm.sha)||same(oldm,newm))return false;
+    p.steps.push_back({kManifest,'R',oldm,newm});
+    auto exe=make("SF3-PC-Origin.exe");
+    if(exe.op!='R')return false;
+    p.steps.push_back(exe);
+    if(p.steps.size()>256)return false;
+    p.bytes=std::string(kJournal)+"\n"+std::to_string(p.from.raw.size())+"\n"+std::to_string(p.to.raw.size())+"\n"+
+       p.from.raw+p.to.raw;
+    for(auto& step:p.steps)p.bytes+=row(step);
+    return p.bytes.size()<=kJournalCap;
 }
-struct Step { fs::path name; char op; std::string before, after; };
-struct Plan { std::string from, to; std::vector<Step> steps; };
+bool owned() {return safe(kDir)&&kind(here()/kDir)==Kind::Dir&&text_is(marker(),kOwner);}
 bool parse(Plan& p) {
-    Inventory a;
-    if (!owned_inventory(a) || !safe(journal()) || kind(here() / journal()) != Kind::File) return false;
-    std::error_code ec;
-    if (fs::file_size(here() / journal(), ec) > (64u << 10) || ec) return false;
-    std::ifstream f(here() / journal(), std::ios::binary);
-    std::string line;
-    if (!std::getline(f,line) || line != kJournal || !std::getline(f,p.from) || !std::getline(f,p.to)) return false;
-    auto from = numbers(p.from), to = numbers(p.to);
-    if (from.empty() || to.empty() || from >= to) return false;
-    std::set<std::wstring> names;
-    while (std::getline(f,line)) {
-        if (p.steps.size() >= 128 || line.size() < 4 || line[1] != '\t') return false;
-        auto j=line.find('\t',2);
-        if (j == line.npos) return false;
-        auto k=line.find('\t',j+1);
-        if (k == line.npos) return false;
-        auto path=wide(line.substr(2,j-2));
-        Step s{fs::path(path), line[0], line.substr(j+1,k-j-1), line.substr(k+1)};
-        if (!managed(path) || !names.insert(path).second || !safe(s.name) || !safe(fresh(s.name)) || !safe(old(s.name)) ||
-            !hex(s.after) || !(s.op == 'N' ? s.before == "-" :
-               s.op == 'S' ? s.before == s.after :
-               s.op == 'R' && hex(s.before) && s.before != s.after)) return false;
-        p.steps.push_back(std::move(s));
-    }
-    return f.eof() && !f.bad() && complete(names) && !p.steps.empty() &&
-           p.steps.back().name == kExe && p.steps.back().op == 'R';
+    Proof h;std::string raw;
+    if(!owned()||!read_file(journal(),h,&raw,kJournalCap))return false;
+    size_t at=0;
+    auto line=[&](std::string_view& x){
+        auto end=raw.find('\n',at);if(end==raw.npos)return false;
+        x=std::string_view(raw).substr(at,end-at);at=end+1;return true;
+    };
+    std::string_view tag,a,b;size_t na=0,nb=0;
+    auto length=[](std::string_view x,size_t& n){
+        auto [p,e]=std::from_chars(x.data(),x.data()+x.size(),n);
+        return e==std::errc{}&&p==x.data()+x.size()&&n>0&&n<=kManifestCap&&std::to_string(n)==x;
+    };
+    if(!line(tag)||tag!=kJournal||!line(a)||!length(a,na)||!line(b)||!length(b,nb)||
+       na>raw.size()-at||nb>raw.size()-at-na)return false;
+    if(!update_manifest::parse(std::string_view(raw).substr(at,na),p.from)||
+       !update_manifest::parse(std::string_view(raw).substr(at+na,nb),p.to)||!make_plan(p))return false;
+    return p.bytes==raw;
 }
+std::string done_text(const Plan& p) {return std::string(kDone)+proof_of(p.bytes).sha+"\n";}
 bool all_after(const Plan& p) {
-    for (const auto& s : p.steps) if (hash(s.name) != s.after) return false;
+    for(const auto& s:p.steps)if(!matches(s.name,s.after))return false;
     return true;
 }
 bool all_before(const Plan& p) {
-    for (const auto& s : p.steps)
-        if (s.op == 'N' ? !safe(s.name) || kind(here() / s.name) != Kind::Missing : hash(s.name) != s.before) return false;
+    for(const auto& s:p.steps)if(!matches(s.name,s.before))return false;
     return true;
 }
-bool finish_record() {
-    if (text_is(committed(), kDone)) return true;
-    fs::path temp = fs::path(kDir) / L"committed.new";
-    if (kind(here() / temp) == Kind::File && !erase_file(temp)) return false;
-    return put(temp,kDone) && move_new(temp,committed());
+Files manifest_files(const Manifest& m) {
+    Files files;for(const auto& [n,e]:m.files)files.emplace(name_path(n),proof_of(e));
+    files.emplace(kManifest,proof_of(m.raw));return files;
 }
-// Preflight all paths/hashes before rollback, then restore each file only if its
-// state agrees with this exact journal. ReplaceFileW avoids a missing live EXE
-// between rename steps on Windows. If a platform reports a partial replacement,
-// retain the journal and old backup rather than overwriting an unknown file.
-bool rollback(const Plan& p) {
-    for (const auto& s : p.steps) {
-        if (!safe(s.name) || !safe(old(s.name)) || !safe(fresh(s.name))) return false;
-        auto k = kind(here() / s.name); auto live = hash(s.name), backup = hash(old(s.name));
-        auto bk = kind(here() / old(s.name));
-        if (bk != Kind::Missing && (s.op != 'R' || backup != s.before)) return false;
-        if (s.op == 'N') {
-            if (k != Kind::Missing && live != s.after) return false;
-        } else if (live != s.before) {
-            if (s.op != 'R' || backup != s.before ||
-                (k != Kind::Missing && live != s.after)) return false;
+bool validate_current(Manifest& m,std::wstring& issue) {
+    if(!read_manifest(kManifest,m)||m.version!=SF3_VERSION) {
+        issue=L"Package manifest missing or invalid; install the official package into a new folder.";return false;
+    }
+    for(const auto& [n,want]:manifest_files(m))if(!matches(n,want)){
+        issue=L"Missing, modified or unsafe managed file: "+n.generic_wstring()+L". Use a clean official package.";return false;
+    }
+    return true;
+}
+// Embedded Python uses its pinned _pth and -I; unknown code-bearing files or
+// packages in the interpreter's own directory could shadow module/DLL loads.
+// Refuse, but never remove them. Unlisted ordinary notes remain untouched.
+bool bootstrap_clear(const Manifest& m) {
+    const auto files=manifest_files(m);
+    const fs::path base=L"converter/python";
+    if(!safe(base)||kind(here()/base)!=Kind::Dir)return false;
+    std::set<fs::path> ancestors;
+    for(const auto& [n,p]:files)for(auto d=n.parent_path();!d.empty();d=d.parent_path())ancestors.insert(d);
+    size_t visited=0;
+    std::function<bool(const fs::path&)> inspect=[&](const fs::path& d){
+        std::error_code ec;fs::directory_iterator i(here()/d,ec),end;
+        for(;!ec&&i!=end;i.increment(ec)){
+            auto n=d/i->path().filename();
+            if(++visited>2304||!safe(n))return false;
+            auto k=kind(here()/n);
+            if(k==Kind::Dir){if(!ancestors.count(n)||!inspect(n))return false;continue;}
+            if(k!=Kind::File)return false;
+            if(files.count(n))continue;
+            auto ext=fold(narrow(n.extension().wstring()));
+            if(ext==".dll"||ext==".pyd"||ext==".py"||ext==".pyc"||ext==".zip"||ext=="._pth"||ext==".exe")return false;
+        }
+        return !ec;
+    };
+    if(!inspect(base))return false;
+    for(auto n:{L"converter/say",L"converter/say.pyc",L"converter/package_manifest",L"converter/package_manifest.pyc"})
+        if(!safe(n)||kind(here()/n)!=Kind::Missing)return false;
+    return true;
+}
+bool collect(const fs::path& base,const fs::path& rel,const Files& allowed,const std::set<fs::path>& dirs,
+             Inventory& out,bool verify) {
+    const fs::path n=rel.empty()?base:base/rel;
+    if(!safe(n)||kind(here()/n)!=Kind::Dir)return false;
+    std::error_code ec;fs::directory_iterator i(here()/n,ec),end;
+    for(;!ec&&i!=end;i.increment(ec)){
+        auto q=rel/i->path().filename(),full=base/q;
+        if(!safe(full)||out.files.size()+out.dirs.size()>=2304)return false;
+        auto k=kind(here()/full);
+        if(k==Kind::Dir){if(!dirs.count(q)||!collect(base,q,allowed,dirs,out,verify))return false;out.dirs.push_back(full);}
+        else if(k==Kind::File){
+            auto a=allowed.find(q);
+            if(a==allowed.end()||!regular(full)||(verify&&!matches(full,a->second)))return false;
+            out.files.push_back(full);
+        }else return false;
+    }
+    return !ec;
+}
+bool collect_base(const fs::path& base,const Files& allowed,Inventory& out,bool verify,bool exact=false){
+    if(!safe(base))return false;
+    if(kind(here()/base)==Kind::Missing)return !exact;
+    std::set<fs::path> dirs;
+    for(const auto& [n,p]:allowed)for(auto d=n.parent_path();!d.empty();d=d.parent_path())dirs.insert(d);
+    size_t start=out.files.size();
+    if(!collect(base,{},allowed,dirs,out,verify))return false;
+    if(exact&&out.files.size()-start!=allowed.size())return false;
+    out.dirs.push_back(base);return true;
+}
+fs::path scratch(const wchar_t* n) {return fs::path(kDir)/n;}
+bool scratch_inventory(const Plan* p,Inventory& out,bool exact_stage=false) {
+    if(!owned())return false;
+    Files stages,backups;
+    bool verify=p!=nullptr,residual=false;
+    if(p){
+        stages=manifest_files(p->to);
+        for(const auto& s:p->steps)if(s.op=='R'||s.op=='D')backups.emplace(s.name,s.before);
+    }else {
+        Manifest m;auto mf=fresh(kManifest),tmp=fresh(L"package.manifest.new");
+        if(!safe(mf)||!safe(tmp))return false;
+        if(kind(here()/mf)==Kind::File){
+            if(!read_manifest(mf,m)||kind(here()/tmp)!=Kind::Missing)return false;
+            stages=manifest_files(m);
+        }else if(kind(here()/mf)!=Kind::Missing)return false;
+        else if(kind(here()/tmp)==Kind::File)stages.emplace(L"package.manifest.new",Proof{});
+        else if(kind(here()/tmp)!=Kind::Missing)return false;
+        // Prejournal cleanup only: no payload in a backup directory.
+        if(kind(here()/scratch(L"old"))!=Kind::Missing)return false;
+        // A residual committed marker may exist only after all payload dirs
+        // and journal were removed. Never guess a missing journal with backups.
+        if(kind(here()/committed())!=Kind::Missing){
+            residual=true;Proof h;std::string v;
+            if(kind(here()/scratch(L"new"))!=Kind::Missing||!read_file(committed(),h,&v,128)||
+               !v.starts_with(kDone)||v.size()!=std::strlen(kDone)+65||v.back()!='\n'||
+               !hex(v.substr(std::strlen(kDone),64)))return false;
         }
     }
-    for (auto i=p.steps.rbegin(); i!=p.steps.rend(); ++i) {
+    std::error_code ec;fs::directory_iterator i(here()/kDir,ec),end;
+    for(;!ec&&i!=end;i.increment(ec)){
+        auto name=i->path().filename(),n=fs::path(kDir)/name;
+        if(!safe(n)||(residual&&name!=L"owned"&&name!=L"committed"))return false;
+        auto k=kind(here()/n);
+        if(k==Kind::Dir && name==L"new"){if(!collect_base(n,stages,out,verify,exact_stage))return false;}
+        else if(k==Kind::Dir && name==L"old"){if(!p||!collect_base(n,backups,out,true))return false;}
+        else if(k==Kind::File && regular(n) &&
+           (name==L"owned"||name==L"release.zip"||name==L"swapping"||name==L"swapping.new"||name==L"committed"||name==L"committed.new")){
+            if(!p&&name==L"swapping")return false;
+            out.files.push_back(n);
+        }else return false;
+    }
+    return !ec&&(!exact_stage||kind(here()/scratch(L"new"))==Kind::Dir);
+}
+void cut(const char* where);
+bool tidy(const Plan* p=nullptr) {
+    Inventory a;
+    if(!scratch_inventory(p,a))return false;
+    // Journal disappears only after payload/backup dirs. Commit marker remains
+    // until after journal deletion: a crash can't reinterpret commit as rollback.
+    Files verified;
+    if(p){
+        for(const auto& [n,proof]:manifest_files(p->to))verified.emplace(fresh(n),proof);
+        for(const auto& step:p->steps)if(step.op=='R'||step.op=='D')verified.emplace(old(step.name),step.before);
+    }
+    for(auto& n:a.files)if(n!=journal()&&n!=marker()&&n!=committed()){
+        auto v=verified.find(n);
+        if((v!=verified.end()&&!matches(n,v->second))||!erase_file(n))return false;
+        cut("cleanup-step");
+    }
+    for(auto& n:a.dirs)if(!safe(n)||(kind(here()/n)!=Kind::Missing&&!RemoveDirectoryW((here()/n).c_str())))return false;
+    if(!erase_file(journal()))return false;cut("cleanup-journal");
+    if(!erase_file(committed()))return false;cut("cleanup-marker");
+    if(!erase_file(marker()))return false;
+    return !!RemoveDirectoryW((here()/kDir).c_str());
+}
+bool finish_record(const Plan& p) {
+    if(kind(here()/committed())!=Kind::Missing)return false;
+    auto temp=scratch(L"committed.new");
+    if(kind(here()/temp)==Kind::File&&!erase_file(temp))return false;
+    return put(temp,done_text(p))&&move_new(temp,committed());
+}
+#ifdef SF3_UPDATE_TEST
+std::function<void(const char*)> cutpoint;
+std::function<int(const char*)> recovery_fault;
+#endif
+void cut(const char* where) {
+#ifdef SF3_UPDATE_TEST
+    if(cutpoint)cutpoint(where);
+#else
+    (void)where;
+#endif
+}
+enum class RollbackOutcome { Complete, RestoredNeedsReopen, Hold };
+bool exe_tuple(const Plan& p,const Step& s,const Proof& live,const Proof& backup,const Proof& staged) {
+    Inventory inv;
+    return s.name==kExe&&s.op=='R'&&safe(committed())&&kind(here()/committed())==Kind::Missing&&
+           scratch_inventory(&p,inv)&&matches(s.name,live)&&matches(old(s.name),backup)&&matches(fresh(s.name),staged);
+}
+// Recovery-only alternate replacement of a mapped new executable. The slot
+// already has a known meaning in this exact journal; do not overwrite it,
+// even if its existing bytes match the new executable.
+bool restore_mapped_exe(const Plan& p,const Step& s) {
+    const Proof none{};
+    if(!exe_tuple(p,s,s.after,s.before,none)||!parents(fresh(s.name))||
+       !exe_tuple(p,s,s.after,s.before,none))return false;
+#ifdef SF3_UPDATE_TEST
+    int inject=recovery_fault?recovery_fault("exe-replace"):0;
+    if(inject==2){
+        // Synthetic partial 1177 shape: old still in backup, new displaced,
+        // live name missing. The real missing-name recovery runs below.
+        if(!move_new(s.name,fresh(s.name)))return false;
+    }else if(inject==0)
+#endif
+    {
+        // No unsupported ReplaceFileW write-through flag. Classify only by
+        // verified bytes and absence, not BOOL or a partial-failure code.
+        ReplaceFileW((here()/s.name).c_str(),(here()/old(s.name)).c_str(),
+                     (here()/fresh(s.name)).c_str(),0,nullptr,nullptr);
+    }
+    cut("rollback-exe-fallback-api");
+    if(exe_tuple(p,s,s.before,none,s.after))return true;
+    if(exe_tuple(p,s,none,s.before,s.after)){
+        if(!move_new(old(s.name),s.name))return false;
+        cut("rollback-exe-partial-restored");
+        return exe_tuple(p,s,s.before,none,s.after);
+    }
+    return false;
+}
+RollbackOutcome rollback(const Plan& p,bool recovering=false,std::string_view running=SF3_VERSION) {
+    constexpr auto hold=RollbackOutcome::Hold;
+    Inventory a;
+    if(!safe(committed())||kind(here()/committed())!=Kind::Missing||!scratch_inventory(&p,a))return hold;
+    for(const auto& s:p.steps){
+        if(!safe(s.name)||!safe(old(s.name))||!safe(fresh(s.name)))return hold;
+        auto k=kind(here()/s.name),bk=kind(here()/old(s.name));
+        const bool before=matches(s.name,s.before),after=matches(s.name,s.after),missing=k==Kind::Missing;
+        if(bk!=Kind::Missing&&((s.op!='R'&&s.op!='D')||!matches(old(s.name),s.before)))return hold;
+        if(s.op=='N'){if(!missing&&!after)return hold;}
+        else if(s.op=='S'){if(!before)return hold;}
+        else if(!before&&(!matches(old(s.name),s.before)||(!missing&&!after)))return hold;
+    }
+    for(auto i=p.steps.rbegin();i!=p.steps.rend();++i){
         const auto& s=*i;
-        if (s.op=='N') {
-            if (kind(here()/s.name)==Kind::File && !erase_file(s.name)) return false;
-        } else if (hash(s.name)!=s.before) {
-            if (kind(here()/s.name)==Kind::Missing) {
-                if (!move_new(old(s.name),s.name)) return false;
-            } else {
-                // ReplaceFileW can replace a mapped target but rejects a mapped
-                // replacement (the original EXE executing this rollback).
-                // A same-volume rename over the verified new file restores the
-                // exact original atomically, without a missing launcher name.
-                if (hash(s.name)!=s.after || hash(old(s.name))!=s.before ||
-                    !MoveFileExW((here()/old(s.name)).c_str(), (here()/s.name).c_str(),
-                                 MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) return false;
+        if(s.op=='N'){
+            if(!matches(s.name,s.before)&&(!matches(s.name,s.after)||!erase_file(s.name)))return hold;
+        }else if(!matches(s.name,s.before)){
+            if(!matches(old(s.name),s.before))return hold;
+            if(kind(here()/s.name)==Kind::Missing){if(!move_new(old(s.name),s.name))return hold;}
+            else {
+                if(!matches(s.name,s.after))return hold;
+                bool moved=false;
+#ifdef SF3_UPDATE_TEST
+                if(!recovery_fault||!recovery_fault(s.name==kExe?"exe-move":"other-move"))
+#endif
+                moved=!!MoveFileExW((here()/old(s.name)).c_str(),(here()/s.name).c_str(),
+                                   MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
+                if(!moved){
+                    if(!recovering||running!=p.to.version||s.op!='R'||s.name!=kExe||
+                       &s!=&p.steps.back()||!restore_mapped_exe(p,s))return hold;
+                }
             }
         }
+        cut("rollback-step");
     }
-    return all_before(p) && tidy();
+    Inventory final;
+    if(!all_before(p)||!safe(committed())||kind(here()/committed())!=Kind::Missing||
+       !scratch_inventory(&p,final))return hold;
+    // The known displaced new EXE may still be mapped by this process. All
+    // live old bytes are restored, but leave the exact uncommitted journal
+    // and its remaining owned scratch intact until a correct old startup.
+    if(recovering&&running==p.to.version&&running!=p.from.version&&
+       matches(fresh(kExe),p.steps.back().after)){
+        cut("rollback-before-reopen");
+        return RollbackOutcome::RestoredNeedsReopen;
+    }
+    return tidy(&p)?RollbackOutcome::Complete:hold;
 }
-bool recover() {
-    if (!safe(kDir)) return false;
-    if (kind(here()/kDir)==Kind::Missing) return true;
-    Inventory a;
-    if (!owned_inventory(a)) return false;  // foreign/unknown content stays untouched
+bool recover(bool* reopen=nullptr,std::string_view running=SF3_VERSION,bool* pending=nullptr) {
+    if(reopen)*reopen=false;
+    if(pending)*pending=false;
+    if(!safe(kDir))return false;
+    if(kind(here()/kDir)==Kind::Missing)return true;
+    if(!owned())return false;
     auto j=kind(here()/journal());
-    if (j==Kind::Missing) {
-        // No journal can legitimately own any old backup files. Preserve them
-        // rather than guessing after an interrupted or manually altered state.
-        for (auto& n : a.files) {
-            auto q=n.lexically_relative(fs::path(kDir)/L"old");
-            if(!q.empty() && *q.begin()!=L"..") return false;
-        }
-        return tidy();
+    if(j==Kind::Missing){
+        Manifest m;bool installed=read_manifest(kManifest,m);
+        if(installed)for(const auto& [n,want]:manifest_files(m))if(!matches(n,want)){installed=false;break;}
+        if(kind(here()/committed())!=Kind::Missing&&!installed)return false;
+        if(!tidy())return false;
+        if(installed&&m.version!=running){if(reopen)*reopen=true;return false;}
+        return true;
     }
     Plan p;
-    if (!parse(p)) return false;
-    if (p.to==SF3_VERSION) {
-        if (!all_after(p) || !finish_record()) return false;
-        return tidy();
+    if(!parse(p))return false;
+    const bool committed_exists=kind(here()/committed())!=Kind::Missing;
+    if(committed_exists){
+        if(!text_is(committed(),done_text(p))||!all_after(p)||!tidy(&p))return false;
+        if(p.to.version!=running){if(reopen)*reopen=true;return false;}
+        return true;
     }
-    if (p.from!=SF3_VERSION || kind(here()/committed())!=Kind::Missing) return false;
-    return rollback(p);
+    auto result=rollback(p,true,running);
+    if(result==RollbackOutcome::RestoredNeedsReopen){
+        if(reopen)*reopen=true;if(pending)*pending=true;return false;
+    }
+    if(result!=RollbackOutcome::Complete)return false;
+    if(p.from.version!=running){if(reopen)*reopen=true;return false;}
+    return true;
 }
 
+constexpr wchar_t kReopen[] = L"The installation version changed. Close and reopen SF3-PC-Origin before continuing.";
+constexpr wchar_t kPendingReopen[] = L"The previous installation files are restored. Cleanup is pending. Close and reopen SF3-PC-Origin to finish recovery.";
+bool installed_version_mismatch(std::string_view running=SF3_VERSION) {
+    Manifest m;
+    return read_manifest(kManifest,m)&&m.version!=running;
+}
+struct Admission { bool allow,block,reopen,pending=false; };
+Admission update_admission() try {
+    if(!safe(kDir))return {false,false,false};
+    if(kind(here()/kDir)!=Kind::Missing){
+        bool reopen=false,pending=false;
+        if(!recover(&reopen,SF3_VERSION,&pending)){
+            // Recovery may remove the journal before detecting a mapped-image
+            // version mismatch; never infer permission from its absence.
+            reopen=reopen||installed_version_mismatch();
+            return {false,reopen||kind(here()/journal())!=Kind::Missing||
+                                kind(here()/committed())!=Kind::Missing,reopen,pending};
+        }
+    }
+    // Another cooperating updater may have completed during a lock upgrade.
+    // Even if an unrelated managed file is now invalid, a valid manifest is
+    // enough to detect a stale running version and prohibit further use.
+    if(installed_version_mismatch())return {false,true,true};
+    return {true,false,false};
+} catch (...) {return {false,true,false};}
 #ifndef SF3_UPDATE_TEST
 struct Handle {
     HANDLE h=nullptr;
@@ -396,7 +627,7 @@ bool lock(bool exclusive) {
           nullptr,OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
         BY_HANDLE_FILE_INFORMATION info{};
         if(!s.file || !GetFileInformationByHandle(s.file.h,&info) ||
-           (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_DEVICE))) return false;
+           (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_DEVICE)) || info.nNumberOfLinks!=1) return false;
     }
     OVERLAPPED o{};
     if(!LockFileEx(s.file.h,LOCKFILE_FAIL_IMMEDIATELY|(exclusive?LOCKFILE_EXCLUSIVE_LOCK:0),0,1,0,&o)) return false;
@@ -409,22 +640,47 @@ bool unlock() {
     if(!UnlockFileEx(s.file.h,0,1,0,&o)) return false;
     s.held=false; s.exclusive=false; return true;
 }
+bool running_version_allowed() {
+    if(!installed_version_mismatch())return true;
+    auto& s=session();s.allowed=false;s.message=kReopen;return false;
+}
+bool reacquire_normal_lock() try {
+    if(!lock(false)||!running_version_allowed())return false;
+    // A different updater could also have left recovery work while the lock
+    // was released. Do not return to normal UI activity across that gap.
+    if(!safe(journal())||!safe(committed())||kind(here()/journal())!=Kind::Missing||
+       kind(here()/committed())!=Kind::Missing){
+        auto& s=session();s.allowed=false;
+        s.message=L"An update requires recovery. Reopen SF3-PC-Origin before continuing.";
+        return false;
+    }
+    return true;
+} catch (...) {session().allowed=false;return false;}
 bool acquire_normal() {
+    auto& s=session();
     // Normal launches with no interrupted update may coexist. Recovery must
     // exclude every running player/launcher, including a second launcher.
     if (!lock(false)) return false;
     if (!safe(kDir)) return false;
-    if (kind(here()/kDir)==Kind::Missing) return true;
+    if (kind(here()/kDir)==Kind::Missing) return running_version_allowed();
     // A foreign scratch may be unrelated to the program. Never use its data,
     // and allow normal launch; updating will refuse it. An owned journal,
     // however, must recover before any mutable product files are read.
     if (!text_is(marker(),kOwner)) {
         if (kind(here()/journal()) != Kind::Missing) return false;
-        return true;
+        return running_version_allowed();
     }
     if (!unlock() || !lock(true)) return false;
-    if (!recover()) {unlock();return false;}
-    return unlock() && lock(false);
+    bool reopen=false,pending=false;
+    if (!recover(&reopen,SF3_VERSION,&pending)) {
+        if(!reopen&&kind(here()/journal())==Kind::Missing&&kind(here()/scratch(L"old"))==Kind::Missing&&
+           kind(here()/committed())==Kind::Missing&&owned()) {
+            Manifest m;std::wstring issue;if(validate_current(m,issue))return unlock()&&reacquire_normal_lock();
+        }
+        if(reopen) s.message=pending?kPendingReopen:kReopen;
+        unlock();return false;
+    }
+    return unlock() && reacquire_normal_lock();
 }
 bool parse_handle(const char* arg,HANDLE& out) {
     std::string_view a(arg);
@@ -448,7 +704,8 @@ bool handoff() {
     if (_wcsicmp(parent_image.c_str(),expected.c_str()) && _wcsicmp(parent_image.c_str(),backup.c_str())) return false;
     if (WaitForSingleObject(r,0)!=WAIT_TIMEOUT || WaitForSingleObject(go,0)!=WAIT_TIMEOUT) return false;
     Plan p;
-    if (!parse(p) || p.to!=SF3_VERSION || !all_after(p) || kind(here()/committed())!=Kind::Missing) return false;
+    Inventory inv;
+    if (!parse(p) || p.to.version!=SF3_VERSION || !all_after(p) || !scratch_inventory(&p,inv) || kind(here()/committed())!=Kind::Missing) return false;
     auto& s=session(); s.parent.reset(ph);s.ready.reset(r);s.proceed.reset(go);s.handoff=true;
     SetHandleInformation(ph,HANDLE_FLAG_INHERIT,0);SetHandleInformation(r,HANDLE_FLAG_INHERIT,0);SetHandleInformation(go,HANDLE_FLAG_INHERIT,0);
     return true;
@@ -496,7 +753,7 @@ bool update_startup() try {
     auto& s=session();
     if (__argc>1 && !std::strcmp(__argv[1],"--update-handoff")) s.allowed=handoff();
     else s.allowed=acquire_normal();
-    if(!s.allowed) s.message=L"SF3-PC-Origin: active installation or unfinished update; see the update recovery instructions.";
+    if(!s.allowed && s.message.empty()) s.message=L"SF3-PC-Origin: active installation or unfinished update; see the update recovery instructions.";
     return s.allowed;
 } catch (...) {return false;}
 bool update_startup_allowed(){return session().allowed;}
@@ -517,23 +774,35 @@ bool update_ready() try {
     return s.allowed=acquire_normal();
 } catch (...) {return false;}
 #else
-bool update_begin() try {return recover();} catch (...) {return false;}
+bool update_begin(const std::function<void(const char*)>& hook,const char* running,const std::function<int(const char*)>& fault) try {cutpoint=hook;recovery_fault=fault;return recover(nullptr,running?running:SF3_VERSION);} catch (...) {return false;}
 #endif
 
 bool update_do(const UpdateWork& work,const Release& r,std::wstring& error) {
     error.clear();
+#ifdef SF3_UPDATE_TEST
+    cutpoint=work.cutpoint;recovery_fault={};
+#endif
     auto fail=[&](const wchar_t* e){error=e;return false;};
     if (!update_release_allowed(r) || work.cancelled()) return fail(L"Invalid release or cancelled.");
 #ifndef SF3_UPDATE_TEST
     if(!session().allowed || session().handoff || !session().held || session().exclusive || !unlock()) return fail(L"Installation is busy.");
     if(!lock(true)) {
-        if(!lock(false)) session().allowed=false;
-        return fail(L"Close the other game or launcher windows before updating.");
+        if(!reacquire_normal_lock()) session().allowed=false;
+        return fail(!session().allowed&&!session().message.empty()?session().message.c_str():
+                    L"Close the other game or launcher windows before updating.");
     }
     struct Guard {
+        std::wstring& error;
         bool departing=false;
-        ~Guard(){if(!departing && (!unlock() || !lock(false))) session().allowed=false;}
-    } guard;
+        ~Guard(){
+            try {
+                if(!departing && (!unlock() || !reacquire_normal_lock())) {
+                    session().allowed=false;
+                    if(!session().message.empty())error=session().message;
+                }
+            } catch (...) {session().allowed=false;}
+        }
+    } guard{error};
 #endif
     bool owned=false, ready=false, committed_ok=false;
     Plan p;
@@ -549,7 +818,7 @@ bool update_do(const UpdateWork& work,const Release& r,std::wstring& error) {
     auto restore=[&](){
         if (ready && !abort_child()) return false;
         if (!owned) return true;
-        if (kind(here()/journal())==Kind::File) {Plan q;return parse(q)&&rollback(q);}
+        if (kind(here()/journal())==Kind::File) {Plan q;return parse(q)&&rollback(q)==RollbackOutcome::Complete;}
         return tidy();
     };
     auto stop=[&](const wchar_t* e){
@@ -562,13 +831,19 @@ bool update_do(const UpdateWork& work,const Release& r,std::wstring& error) {
         return fail(recovered?e:L"Update interrupted; keep the backup and follow the recovery instructions.");
     };
     try {
-        if(!safe(kDir)) return fail(L"Unsafe update directory.");
-        if(kind(here()/kDir)!=Kind::Missing && !recover()) {
+        const auto admission=update_admission();
+        if(!admission.allow) {
 #ifndef SF3_UPDATE_TEST
-            if(kind(here()/journal())!=Kind::Missing) session().allowed=false;
+            if(admission.block)session().allowed=false;
+            if(admission.reopen)session().message=admission.pending?kPendingReopen:kReopen;
+#else
+            if(work.admission_refused)work.admission_refused(admission.block,admission.reopen);
 #endif
-            return fail(L"Another or unfinished update is present.");
+            return fail(admission.reopen?(admission.pending?kPendingReopen:kReopen):L"Another, unsafe or unfinished update is present.");
         }
+        std::wstring issue;
+        if(!validate_current(p.from,issue)) {error=issue;return false;}
+        if(!bootstrap_clear(p.from))return fail(L"Unknown or unsafe file in update bootstrap. Keep your files and use a clean package.");
         if(!CreateDirectoryW((here()/kDir).c_str(),nullptr)) return fail(L"Cannot create update directory.");
         bool marker_created=false;
         if(!put(marker(),kOwner,&marker_created)) {
@@ -594,47 +869,58 @@ bool update_do(const UpdateWork& work,const Release& r,std::wstring& error) {
         const bool written=!std::fflush(f)&&!_commit(_fileno(f)); const bool closed=!std::fclose(f);
         if(!written || !closed || result!=FetchResult::Ok || got!=r.size || _stricmp(sha.end().c_str(),r.sha256.c_str()))
             return stop(L"Download failed or did not match the release checksum.");
+        // Validate the installed bootstrap again after download, before any
+        // invocation of live Python. Nothing supplied by a new archive runs.
+        Manifest check;
+        if(!validate_current(check,issue)||check.raw!=p.from.raw||!bootstrap_clear(check))
+            return stop(L"Installed package changed before extraction.");
         if(work.cancelled() || !work.unpack(here()/zip,here()/kDir/L"new") || work.cancelled()) return stop(L"Cancelled or invalid update package.");
+        if(!read_manifest(fresh(kManifest),p.to)||p.to.version!=r.version||!make_plan(p))
+            return stop(L"Invalid package manifest or path/layout change; use a fresh package.");
         Inventory inv;
-        if(!collect(fs::path(kDir)/L"new",{},inv)) return stop(L"Unsafe extracted update.");
-        std::set<std::wstring> names;uint64_t expanded=0;
-        p.from=SF3_VERSION;p.to=r.version;
-        for(const auto& file:inv.files) {
-            auto n=file.lexically_relative(fs::path(kDir)/L"new");
-            if(!names.insert(n.generic_wstring()).second || !safe(n) || !safe(old(n))) return stop(L"Invalid package inventory.");
-            auto size=fs::file_size(here()/file);
-            if(size>kExpanded-expanded) return stop(L"Update package too large.");
-            expanded+=size;
-            auto after=hash(file);
-            if(!hex(after)) return stop(L"Cannot verify extracted file.");
-            auto k=kind(here()/n);
-            if(k!=Kind::File && k!=Kind::Missing) return stop(L"Unsafe destination.");
-            auto before=k==Kind::File?hash(n):"-";
-            if(before!="-"&&!hex(before)) return stop(L"Cannot verify existing file.");
-            p.steps.push_back({n,before=="-"?'N':before==after?'S':'R',before,after});
+        if(kind(here()/scratch(L"old"))!=Kind::Missing||kind(here()/journal())!=Kind::Missing||
+           kind(here()/committed())!=Kind::Missing||!scratch_inventory(&p,inv,true))return stop(L"Unsafe or incomplete extracted update.");
+        // Strict ownership: every old file is exactly its installed manifest
+        // bytes and every new-only destination is absent, regardless of content.
+        for(const auto& s:p.steps)if(!matches(s.name,s.before)||!safe(old(s.name))||!safe(fresh(s.name))){
+            auto e=L"Managed file changed or unowned destination exists: "+s.name.generic_wstring()+L". Use a clean package.";
+            return stop(e.c_str());
         }
-        auto exe=std::find_if(p.steps.begin(),p.steps.end(),[](auto& s){return s.name==kExe;});
-        if(!complete(names) || exe==p.steps.end() || exe->op!='R' || work.cancelled()) return stop(L"Update package incomplete or cancelled.");
-        std::rotate(exe,exe+1,p.steps.end());
-        std::string t=std::string(kJournal)+"\n"+p.from+"\n"+p.to+"\n";
-        for(auto& s:p.steps) t+=std::string(1,s.op)+"\t"+narrow(s.name.generic_wstring())+"\t"+s.before+"\t"+s.after+"\n";
-        if (work.committing) work.committing(true);
-        if(work.cancelled()) return stop(L"Cancelled.");
-        fs::path temp=fs::path(kDir)/L"swapping.new";
-        if(!put(temp,t)||!move_new(temp,journal())) return stop(L"Cannot write update journal.");
-        for(const auto& s:p.steps) {
+        if(work.cancelled())return stop(L"Cancelled.");
+        if(work.committing)work.committing(true);
+        if(work.cancelled())return stop(L"Cancelled.");
+        fs::path temp=scratch(L"swapping.new");
+        if(!put(temp,p.bytes)||!move_new(temp,journal()))return stop(L"Cannot write update journal.");
+        cut("journal");
+        for(const auto& s:p.steps){
+            if(!matches(s.name,s.before)||!safe(old(s.name))||!safe(fresh(s.name))||
+               !matches(old(s.name),Proof{}))return stop(L"Installation changed during update.");
+            if(!absent(s.after)&&!matches(fresh(s.name),s.after))return stop(L"Invalid staged file.");
             if(s.op=='S')continue;
-            if(!safe(s.name)||!safe(fresh(s.name))||!safe(old(s.name))||hash(fresh(s.name))!=s.after||!parents(s.name))
-                return stop(L"Installation changed during update.");
-            if(s.op=='N') {
-                if(!move_new(fresh(s.name),s.name)) return stop(L"Cannot install file.");
-            } else {
-                if(hash(s.name)!=s.before||kind(here()/old(s.name))!=Kind::Missing||!parents(old(s.name))||
-                   !ReplaceFileW((here()/s.name).c_str(),(here()/fresh(s.name)).c_str(),(here()/old(s.name)).c_str(),0,nullptr,nullptr))
+            if(s.op=='N'){
+                if(!move_new(fresh(s.name),s.name))return stop(L"Cannot install file.");
+                cut("N");
+            }else if(s.op=='D'){
+                if(!move_new(s.name,old(s.name)))return stop(L"Cannot retire old managed file.");
+                cut("D");
+            }else {
+                if(!parents(old(s.name)))return stop(L"Cannot create backup directory.");
+#ifdef SF3_UPDATE_TEST
+                if(work.partial_replace && work.partial_replace(s.name==kExe?"exe":s.name==kManifest?"manifest":"R")){
+                    if(!move_new(s.name,old(s.name)))return stop(L"Cannot simulate partial replacement.");
+                    cut("partial-replace");
+                    return stop(L"Simulated partial replacement.");
+                }
+#endif
+                if(!ReplaceFileW((here()/s.name).c_str(),(here()/fresh(s.name)).c_str(),
+                    (here()/old(s.name)).c_str(),0,nullptr,nullptr))
                     return stop(L"Cannot replace file.");
+                cut(s.name==kManifest?"manifest":s.name==kExe?"exe":"R");
             }
+            if(!matches(s.name,s.after))return stop(L"Installed file did not verify.");
         }
         if(!all_after(p)) return stop(L"Installed files did not verify.");
+        cut("before-ready");
 #ifdef SF3_UPDATE_TEST
         ready=true;
         if(!work.started || !work.started()) return stop(L"New launcher did not start.");
@@ -642,10 +928,13 @@ bool update_do(const UpdateWork& work,const Release& r,std::wstring& error) {
         ready=true;
         if(!child.start()) return stop(L"New launcher did not start.");
 #endif
-        if(!finish_record()) return stop(L"Cannot finalize update journal.");
+        cut("after-ready");
+        Inventory final_inventory;
+        if(!all_after(p)||!scratch_inventory(&p,final_inventory)||!finish_record(p)) return stop(L"Cannot finalize update journal.");
         committed_ok=true;
+        cut("committed");
 #ifdef SF3_UPDATE_TEST
-        if(!tidy()) return fail(L"Update committed; cleanup pending.");
+        if(!tidy(&p)) return fail(L"Update committed; cleanup pending.");
 #else
         // The exact new GUI waits while we release the lock and exit. It
         // finishes cleanup only after this process and mapped old EXE are gone.

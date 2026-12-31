@@ -24,7 +24,7 @@
 - `machine.cpp`、`state.cpp`、`sound.cpp`：狀態檔可在本專案的分派核心存取（副 CPU 等待中也可以），以產品編號確認是同一片光碟，含音效時鐘；
   新增多點的 `--state-at A,B,...`，`--state-out` 路徑中的 `%` 換成 VBlank。
 - `state.cpp`、`machine.cpp`、`bios.cpp`、`vdp1.cpp`：遊玩中的即時存檔與讀檔（F1／F2）：檔案先驗證再套用，兩顆 CPU 都放棄原本執行到的位置後接續；備份記憶體不跟著退回；`#` 換成第幾份。
-- `video.cpp`、`scu.cpp`：DMA 的追蹤訊息附上 VBlank 與掃描線；`app/main.cpp`：新增 `--gpu-late-memory`。
+- `video.cpp`、`scu.cpp`：DMA 的追蹤訊息附上 VBlank 與掃描線；`app/main.cpp`：新增 `--gpu-late-memory`。`video.cpp`、`app/main.cpp`：`--sixty 1` 時每格都交給 GPU 繪圖。
 - `app/main.cpp`：新增 `--wide DOTS`；`machine.cpp`：寬畫面時主 CPU 花費的時間以 7/8 計，抵掉兩側多算的部分（4:3 時不變）。
 - `app/main.cpp`：新增 `--lang`、`--font`，啟動時載入 `lang/`；`cdrom.cpp`：讀出的磁區先經過翻譯的圖檔替換；`state.cpp`：狀態檔多記錄翻譯讀到哪裡（可省略，舊檔仍可讀）。
 - `mmio.cpp`：讀寫沒有裝置的位址不再中止，和主機一樣讀到空值並繼續，前幾次記在紀錄檔。
@@ -52,3 +52,4 @@
 - `runtime/src/machine/cdblock.cpp`、`runtime/src/sound/sound.cpp`：新增 CDDA 重複播放時的 FAD 追蹤，與送入 SCSP 的非靜音立體聲取樣計數；這與 [主機端 XAudio2 已提交取樣的計數](../../runtime/host/audio.cpp) 不同，皆不等於實際喇叭播放證明。
 - `runtime/src/app/main.cpp`、`runtime/src/machine/machine.cpp` 使用[共用 coverage 可用性檢查](../../runtime/include/saturn/coverage.h)。沒有函式覆蓋率計數器的原生 `.sf3` 建置，收到 `--coverage` 時明確回傳 2，[原生程式啟動流程](../../runtime/native/native.cpp) 會在此要求下略過遊戲載入；具有實際計數器的其他建置則在啟動及報告寫入時檢查計數資料是否可用。
 - `runtime/src/app/main.cpp`：原生版在分析遊戲啟動參數前檢查同一安裝目錄的啟動／更新交接狀態；無法安全進入時回傳 2，不讀取遊戲資料。更新器受控啟動的新程式先進入 Launcher 交接流程，待更新交易確認後才恢復一般操作。啟動／更新的程序協調在 [本 Fork 的 native 更新器](../../runtime/native/update.cpp) 實作。
+- `app/main.cpp`: added `--texture2d 0..6` for native GPU material diagnostics, independent of legacy `--texture`.

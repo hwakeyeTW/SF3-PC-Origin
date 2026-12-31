@@ -30,6 +30,6 @@
 
 ## 封裝與更新
 
-封裝程式會將 `docs/player/` 下的玩家文件（包括日文安裝指南）放到套件根目錄。產品版號定義在 `runtime/include/version.h`，與上游獨立；正式版 Tag 為 `hwakeye-mod-v<版號>`，同版資產必須是 `SF3-PC-Origin-hwakeye-mod-v<版號>.zip`（全用連字號）。以 `tools/package.py --zip` 產生，不要另行改名；ZIP 內層仍是 `SF3-PC-Origin/`，執行檔仍是 `SF3-PC-Origin.exe`。
+封裝程式會將 `docs/player/` 下的玩家文件（包括日文安裝指南）放到套件根目錄。產品版號定義在 `runtime/include/version.h`，與上游獨立；正式版 Tag 為 `hwakeye-mod-v<版號>`，同版資產必須是 `SF3-PC-Origin-hwakeye-mod-v<版號>.zip`（全用連字號）。以 `tools/package.py --librashader-dll <已驗證DLL> --zip` 產生，不要另行改名；ZIP 內層仍是 `SF3-PC-Origin/`，執行檔仍是 `SF3-PC-Origin.exe`。
 
 線上更新只接受本 Fork 的正式發行資產，更新套件中的程式與明確列管檔案，不碰玩家匯入資料、存檔或設定。每次封裝變更檔名或內容時，均須同步核對 `converter/update.py` 的允許清單及既有更新器能否接受整包，不能放寬為任意目錄。正式包的離線驗證、實際玩家 EXE 驗收與真正的線上升級是不同證據，測試指引見 [README](../../README.md#檢查)。

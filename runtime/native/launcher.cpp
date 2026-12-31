@@ -506,7 +506,7 @@ static void work(std::function<Result()> f) {
 static bool unpack_update(const std::filesystem::path& zip, const std::filesystem::path& to) {
     if (g_cancel) return false;
     const std::wstring dir = wide(exe_dir()), py = dir + L"converter/python/python.exe";
-    std::wstring cmd = L"\"" + py + L"\" -X utf8 -B \"" + dir + L"converter/update.py\" \"" +
+    std::wstring cmd = L"\"" + py + L"\" -I -X utf8 -B \"" + dir + L"converter/update.py\" \"" +
                        zip.wstring() + L"\" \"" + to.wstring() + L"\"";
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (!job) return false;
@@ -516,7 +516,7 @@ static bool unpack_update(const std::filesystem::path& zip, const std::filesyste
     STARTUPINFOW si{sizeof si};
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(py.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
-                        nullptr, dir.c_str(), &si, &pi)) { CloseHandle(job); return false; }
+                        nullptr, zip.parent_path().c_str(), &si, &pi)) { CloseHandle(job); return false; }
     const bool assigned = AssignProcessToJobObject(job, pi.hProcess) != FALSE;
     bool ok = false;
     if (assigned && ResumeThread(pi.hThread) != (DWORD)-1) {

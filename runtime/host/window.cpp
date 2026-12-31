@@ -8,6 +8,8 @@
 #include "config.h"
 #include "input.h"
 #include "keys_page.h"
+#include "menu.h"
+#include <iterator>
 #include "sf3.h"
 #include "text.h"
 #include "tune.h"
@@ -36,9 +38,14 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include "display_vs.h"
-#include "display_ps.h"
 #include "renderer.h"
+#include "between.h"
+#include "screen_filter.h"
+#include "slang_adapter.h"
+#include "slang_profile.h"
+#include <cmath>
+#include <filesystem>
+#include <optional>
 using Microsoft::WRL::ComPtr;
 
 
@@ -55,26 +62,148 @@ static std::atomic<int> g_made;                 // fields the game has completed
 static bool g_own = true;                       // SF3_SOFT=1 in the environment: the emulation's own picture
 static bool g_have_new;
 static HANDLE g_frame_event;
+static std::atomic<bool> g_host_finish;
+static std::thread g_window_thread;
 static std::atomic<uint32_t> g_mask;            // buttons still held from the menu do not reach the game
 
 // ---- Direct3D -------------------------------------------------------------------------------------
 static ComPtr<ID3D11Device> g_dev;
 static ComPtr<ID3D11DeviceContext> g_ctx;
 static ComPtr<IDXGISwapChain2> g_swap;
-static ComPtr<ID3D11VertexShader> g_vs;
-static ComPtr<ID3D11PixelShader> g_ps;
-static ComPtr<ID3D11SamplerState> g_linear;
-static ComPtr<ID3D11Buffer> g_cb;
+// Provenance of the SRV actually composed, NOT of a requested frame or a draw attempt.
+enum class SourceKind { None, Real, Generated, RealRedraw, Software };
+static SourceKind g_source_kind = SourceKind::None;
+static uint64_t g_source_epoch, g_source_field, g_draw_seq, g_present_seq;
+static int g_draw_field;                         // host producer sequence (includes dropped submissions)
+static const char* source_kind_name(SourceKind k) {
+    switch(k) {
+    case SourceKind::Real: return "real";
+    case SourceKind::Generated: return "generated";
+    case SourceKind::RealRedraw: return "real-redraw";
+    case SourceKind::Software: return "software-real";
+    default: return "none";
+    }
+}
+static bool source_allows_activate() {
+    return g_source_kind==SourceKind::Real || g_source_kind==SourceKind::RealRedraw || g_source_kind==SourceKind::Software;
+}
+static ScreenFilter g_screen;
+static SlangAdapter g_slang;
+static SlangProfile g_slang_profile;
+static std::filesystem::path g_slang_root;
+static uint64_t g_slang_committed = 0;
+static LARGE_INTEGER g_request_start{};
+static uint64_t g_request_generation;
+std::wstring screen_status();
+static void request_shader() {
+    auto before=g_slang.status().generation;
+    LARGE_INTEGER start;
+    QueryPerformanceCounter(&start);
+    g_slang.request(true,g_slang_profile.values);
+    auto generation=g_slang.status().generation;
+    if(generation!=before) { g_request_start=start; g_request_generation=generation; }
+}
+static bool g_slang_open, g_slang_unavailable_requested;
+static uint64_t g_slang_edit_generation;
+static std::map<std::string,float> g_slang_before;
+static std::vector<SlangParam> g_slang_edit;
+static std::filesystem::path slang_root() {
+    wchar_t path[32768]; DWORD n=GetModuleFileNameW(nullptr,path,(DWORD)std::size(path));
+    return n && n<std::size(path) ? std::filesystem::path(std::wstring(path,n)).parent_path() : std::filesystem::path{};
+}
+static SlangStatus slang_status() {
+    if(!g_slang_open && g_slang_unavailable_requested) {
+        SlangStatus s; s.requested=true;s.phase=SlangPhase::Failed;return s;
+    }
+    return g_slang.status();
+}
+static const char* slang_phase(SlangPhase p) {
+    switch(p) { case SlangPhase::Original:return "Original"; case SlangPhase::Loading:return "Loading";
+      case SlangPhase::Compiling:return "Compiling"; case SlangPhase::Ready:return "Ready";
+      case SlangPhase::Active:return "Active"; case SlangPhase::Failed:return "Failed"; } return "Unknown";
+}
+// One bounded coalescing writer; disk flush/rename never runs on the render owner.
+static struct ProfileWriter {
+    struct Job { uint64_t sequence; SlangProfile profile; };
+    std::mutex mu; std::condition_variable cv; std::thread worker;
+    std::optional<Job> queued; std::filesystem::path root;
+    bool stop=false, result_ok=false; uint64_t issued=0, completed=0, observed=0;
+    void start(const std::filesystem::path& path) {
+        root=path; if(root.empty()) return;
+        try { worker=std::thread([this] {
+            for(;;) {
+                std::optional<Job> job;
+                {std::unique_lock lock(mu); cv.wait(lock,[&]{return stop||queued.has_value();});
+                 if(!queued && stop) return; job=std::move(queued); queued.reset();}
+                bool ok=false; try { ok=slang_profile_save(root,job->profile); } catch(...) {}
+                {std::lock_guard lock(mu); completed=job->sequence; result_ok=ok;}
+                std::fprintf(stderr,"slang-profile: action=write sequence=%llu ok=%d\n",(unsigned long long)job->sequence,ok);
+            }
+        }); } catch(...) {}
+    }
+    uint64_t submit(const SlangProfile& p) {
+        if(!worker.joinable()) return 0;
+        uint64_t sequence;
+        {std::lock_guard lock(mu);if(stop)return 0;sequence=++issued;queued=Job{sequence,p};} cv.notify_one();return sequence;
+    }
+    bool failed() {
+        std::lock_guard lock(mu); if(observed==completed) return false;
+        observed=completed;return completed==issued && !result_ok;
+    }
+    void finish() {
+        if(!worker.joinable()) return;
+        {std::lock_guard lock(mu);stop=true;} cv.notify_one();worker.join();
+    }
+} g_profile_writer;
+static uint64_t save_shader_profile() { return g_profile_writer.submit(g_slang_profile); }
+struct PendingShaderApply { uint64_t generation,revision; std::vector<SlangParam> params; };
+static uint64_t g_param_revision;
+static std::optional<PendingShaderApply> g_pending_apply;
+static void discard_pending_apply() {
+    if(!g_pending_apply)return;
+    std::fprintf(stderr,"slang-param: action=apply-discard generation=%llu ok=0\n",(unsigned long long)g_pending_apply->generation);g_pending_apply.reset();
+}
+static void apply_after_draw(const SlangStatus& st,bool external) {
+    if(!g_pending_apply)return;
+    if(!st.requested || !st.active || st.phase!=SlangPhase::Active || st.generation!=g_pending_apply->generation || g_param_revision!=g_pending_apply->revision) {discard_pending_apply();return;}
+    if(!external)return;
+    auto pending=std::move(*g_pending_apply);g_pending_apply.reset();
+    for(const auto& p:pending.params) {g_slang_profile.values.erase(p.id);if(p.value!=p.initial)g_slang_profile.values.emplace(p.id,p.value);}
+    const auto sequence=save_shader_profile();if(!sequence)osd(T(L"無法儲存 Shader 設定"));
+    // The writer separately reports durable success/failure for this sequence.
+    std::fprintf(stderr,"slang-param: action=apply generation=%llu ok=%d rendered=1 queued=%llu kind=%s source_epoch=%llu source_field=%llu present_seq=%llu\n",(unsigned long long)pending.generation,sequence!=0,(unsigned long long)sequence,source_kind_name(g_source_kind),(unsigned long long)g_source_epoch,(unsigned long long)g_source_field,(unsigned long long)g_present_seq);
+}
+static void slang_commit_active(const SlangStatus& st, bool external, int field) {
+    if (!external || !st.requested || !st.active || st.phase!=SlangPhase::Active || st.generation==g_slang_committed) return;
+    if(g_request_generation==st.generation) {
+        LARGE_INTEGER now,freq;
+        QueryPerformanceCounter(&now); QueryPerformanceFrequency(&freq);
+        std::fprintf(stderr,"slang-first: generation=%llu request_to_present_ms=%.5f qpc=%lld request_qpc=%lld freq=%lld field=%d kind=%s source_epoch=%llu source_field=%llu present_seq=%llu\n",
+            (unsigned long long)st.generation, (now.QuadPart-g_request_start.QuadPart)*1000.0/freq.QuadPart, now.QuadPart,g_request_start.QuadPart,freq.QuadPart,field,source_kind_name(g_source_kind),(unsigned long long)g_source_epoch,(unsigned long long)g_source_field,(unsigned long long)g_present_seq);
+    }
+    g_slang_committed=st.generation; g_slang_profile.enabled=true;
+    for(const auto& p:st.params) { g_slang_profile.values.erase(p.id); if(p.value!=p.initial) g_slang_profile.values.emplace(p.id,p.value); }
+    const auto sequence=save_shader_profile();
+    std::fprintf(stderr,"slang-profile: action=active generation=%llu rendered=1 queued=%llu kind=%s source_epoch=%llu source_field=%llu present_seq=%llu\n",(unsigned long long)st.generation,(unsigned long long)sequence,source_kind_name(g_source_kind),(unsigned long long)g_source_epoch,(unsigned long long)g_source_field,(unsigned long long)g_present_seq);
+    if(!sequence) { std::fprintf(stderr,"slang-profile: save failed\n"); osd(T(L"無法儲存 Shader 設定")); }
+    else osd(screen_status());
+}
+static ScreenFilterResult g_screen_last;
+static bool g_screen_seen;
+static int g_rendered_scale, g_rendered_wide;   // settings of the actual composed source
 static ComPtr<ID3D11Texture2D> g_tex;
 static ComPtr<ID3D11ShaderResourceView> g_srv;
 static Renderer g_renderer;
+static Between g_between;
+static double g_mid_all, g_mid_worst;
+static int g_mids;
 static ComPtr<ID2D1DeviceContext> g_d2d;
 static ComPtr<IDWriteFactory> g_write;
 static HANDLE g_latency;
 static int g_tex_w, g_tex_h, g_win_w, g_win_h;
+static UINT g_native_rows;                     // emulated visible rows, not render detail
 static float g_across = 1;                       // how wide the picture is, of a 4:3 one
 static std::string g_gpu_name;
-struct DisplayCB { float sw, sh, dw, dh; int smooth, pad[3]; };
 
 #define HR(x) do { HRESULT hr_ = (x); if (FAILED(hr_)) { std::fprintf(stderr, "Direct3D: %s -> %08lX\n", #x, (unsigned long)hr_); return false; } } while (0)
 
@@ -106,15 +235,14 @@ static bool d3d_open() {
     fac->MakeWindowAssociation(g_wnd, DXGI_MWA_NO_ALT_ENTER);
     g_swap->SetMaximumFrameLatency(std::getenv("SF3_LATENCY") ? std::atoi(std::getenv("SF3_LATENCY")) : 2);   // one picture in hand: a light game leaves the GPU at its slowest clock
     g_latency = g_swap->GetFrameLatencyWaitableObject();
-    HR(g_dev->CreateVertexShader(g_display_vs, sizeof g_display_vs, nullptr, &g_vs));
-    HR(g_dev->CreatePixelShader(g_display_ps, sizeof g_display_ps, nullptr, &g_ps));
-    D3D11_SAMPLER_DESC sd{};
-    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    HR(g_dev->CreateSamplerState(&sd, &g_linear));
-    D3D11_BUFFER_DESC bd{sizeof(DisplayCB), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
-    HR(g_dev->CreateBuffer(&bd, nullptr, &g_cb));
+    if (!g_screen.open(g_dev.Get(), g_ctx.Get())) return false;
     if (!g_renderer.open(g_dev.Get(), g_ctx.Get())) return false;
+    g_slang_root=slang_root();
+    if(!g_slang_root.empty()) {
+        g_slang_profile=slang_profile_load(g_slang_root); g_profile_writer.start(g_slang_root);
+        g_slang_open=g_screen.external_available() && g_slang.open(g_dev.Get(),g_ctx.Get(),g_slang_root);
+        if(g_slang_profile.enabled) { g_slang_unavailable_requested=!g_slang_open; request_shader(); }
+    }
     ComPtr<ID2D1Factory1> f2;
     D2D1_FACTORY_OPTIONS fo{};
     HR(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &fo, (void**)f2.GetAddressOf()));
@@ -135,28 +263,45 @@ static bool upload(const Frame& f) {
         g_across = 1;
     }
     g_ctx->UpdateSubresource(g_tex.Get(), 0, nullptr, f.px.data(), (UINT)f.w * 4, 0);
+    g_native_rows = (UINT)f.h;
+    g_source_kind=SourceKind::Software; g_source_epoch=0; g_source_field=(uint64_t)g_draw_field;
     return true;
 }
 
 // How long the GPU takes over a picture, read some pictures later so nothing waits for it.
 static struct GpuClock {
     ComPtr<ID3D11Query> q[8][3];
+    bool pending[8]{}, measuring=false, disabled=false;
     int at = 0;
     double worst = 0, all = 0;
     int n = 0;
     void begin() {
-        if (!q[0][0]) for (auto& s : q) for (int i = 0; i < 3; ++i) { D3D11_QUERY_DESC d{i ? D3D11_QUERY_TIMESTAMP : D3D11_QUERY_TIMESTAMP_DISJOINT, 0}; g_dev->CreateQuery(&d, &s[i]); }
-        auto& s = q[at % 8];
-        if (at >= 8) {
-            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d; UINT64 a, b;
-            if (g_ctx->GetData(s[0].Get(), &d, sizeof d, 0) == S_OK && !d.Disjoint && g_ctx->GetData(s[1].Get(), &a, 8, 0) == S_OK && g_ctx->GetData(s[2].Get(), &b, 8, 0) == S_OK) {
-                double ms = (double)(b - a) * 1000 / (double)d.Frequency;
-                worst = std::max(worst, ms); all += ms; ++n;
+        if (disabled) return;
+        if (!q[0][0]) for (auto& s : q) for (int i = 0; i < 3; ++i) { D3D11_QUERY_DESC d{i ? D3D11_QUERY_TIMESTAMP : D3D11_QUERY_TIMESTAMP_DISJOINT, 0}; if (FAILED(g_dev->CreateQuery(&d, &s[i]))) { disabled=true; return; } }
+        int i = at++ % 8;
+        auto& s = q[i];
+        if (pending[i]) {
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{};
+            UINT64 a=0,b=0;
+            constexpr UINT flags = D3D11_ASYNC_GETDATA_DONOTFLUSH;
+            auto hd=g_ctx->GetData(s[0].Get(),&d,sizeof d,flags);
+            auto ha=g_ctx->GetData(s[1].Get(),&a,sizeof a,flags);
+            auto hb=g_ctx->GetData(s[2].Get(),&b,sizeof b,flags);
+            if(FAILED(hd)||FAILED(ha)||FAILED(hb)) { disabled=true; return; }
+            if(hd!=S_OK||ha!=S_OK||hb!=S_OK) return;
+            if (!d.Disjoint && d.Frequency && b>=a) {
+                double ms=(b-a)*1000.0/d.Frequency;
+                worst=std::max(worst,ms); all+=ms; ++n;
             }
         }
+        measuring=true; pending[i]=true;
         g_ctx->Begin(s[0].Get()); g_ctx->End(s[1].Get());
     }
-    void end() { auto& s = q[at++ % 8]; g_ctx->End(s[2].Get()); g_ctx->End(s[0].Get()); }
+    void end() {
+        if (!measuring) return;
+        auto& s=q[(at-1)%8];
+        g_ctx->End(s[2].Get()); g_ctx->End(s[0].Get()); measuring=false;
+    }
 } g_clock;
 
 // The picture made on the GPU, as fine as the window or the player's setting asks.
@@ -168,45 +313,150 @@ static bool render(VideoState& s, bool again = false) {     // again: the same p
     if (!scale) scale = (h + s.height - 1) / s.height;
     scale = std::clamp(scale, 1, 8);
     g_renderer.font = g_conf.font; g_renderer.bold = g_conf.bold;
-    static int was_scale, was_wide, was_water;
-    if (again && (scale != was_scale || (g_conf.wide == was_wide && g_conf.water == was_water))) return true;   // finer shapes need the game to draw them again
-    was_scale = scale; was_wide = g_conf.wide; was_water = g_conf.water;
+    g_renderer.texture2d = g_conf.texture2d;
+    static int was_scale, was_wide, was_water, was_fill;
+    // Never relabel a cached generated output as real. A compatible paused redraw
+    // can explicitly compose the retained authentic field. If geometry needs a
+    // fresh game draw, preserve old SRV provenance and wait.
+    if (again && (scale != was_scale ||
+        (g_source_kind != SourceKind::Generated && g_conf.wide == was_wide && g_conf.water == was_water && g_conf.fill == was_fill))) return true;
+    was_scale = scale; was_wide = g_conf.wide; was_water = g_conf.water; was_fill = g_conf.fill;
     g_renderer.water = g_conf.water;
+    g_renderer.fill = g_sf3_fill = g_conf.fill != 0;
     g_renderer.texture = g_conf.texture;
     g_clock.begin();
     g_sf3_wide = g_conf.wide ? kWide16x9 : 0;
     int side = g_sf3_wide * s.width / 320;
-    bool ok = g_renderer.draw(s, scale, side, side);
+    static VideoState half;
+    static bool between;
+    static uint64_t between_epoch = ~uint64_t(0);
+    if ((!g_conf.sixty && between) || between_epoch != s.epoch) { g_between.forget(); between = false; between_epoch=s.epoch; }
+    const bool ours = g_conf.sixty && !again && (between = true) && g_between.step(s, std::min(side, kSide), half);
+    if (g_conf.sixty && !again) { g_mid_all += g_between.us / 1000; g_mid_worst = std::max(g_mid_worst, g_between.us / 1000); g_mids += ours; }
+    bool ok = (!ours || g_renderer.keep(s, scale, side)) && g_renderer.draw(ours ? half : s, scale, side, side);
     g_clock.end();
     if (!ok) return false;
     g_srv = g_renderer.picture();
     g_tex.Reset();
     g_tex_w = g_renderer.w(); g_tex_h = g_renderer.h();
     g_across = (float)(s.width + 2 * side) / s.width;
+    g_native_rows = (UINT)s.height;
+    g_rendered_scale = scale; g_rendered_wide = g_conf.wide;
+    g_source_kind = ours ? SourceKind::Generated : again ? SourceKind::RealRedraw : SourceKind::Real;
+    g_source_epoch=s.epoch; g_source_field=s.field;
     return true;
 }
 
 static HMENU g_bar;                             // the menu bar; a full screen goes without it
 
 // ---- the menu ----------------------------------------------------------------------------------------
-enum Page { P_MAIN, P_KEYS, P_TUNE, P_UNIT };
-enum MainRow { M_BACK, M_QSAVE, M_QLOAD, M_SPEED_ON, M_SPEED, M_ENEMY, M_SMOOTH, M_VOLUME, M_FULL, M_LANG, M_FONT, M_WINDOW, M_WIDE, M_DETAIL, M_TEXTURE, M_FILTER, M_WATER, M_DEAD, M_TUNE, M_KEYS, M_QUIT, M_ROWS };
-static Page g_page;
-static int g_row;
-static int page_rows() { return g_page == P_MAIN ? (int)M_ROWS : g_page == P_TUNE ? (int)T_ROWS : (int)U_ROWS; }
-static bool g_by_pad;                           // the menu is being used with a controller, which the party window has no use for
-static std::wstring g_osd;
-static ULONGLONG g_osd_until;
 static std::wstring g_status;                   // the bottom line: the GPU, the pads
 
-void osd(const std::wstring& s) { g_osd = s; g_osd_until = GetTickCount64() + 1500; }
 static std::wstring detail_name(int n) { wchar_t s[64]; if (!n) return T(L"自動（配合視窗）"); swprintf(s, 64, n == 1 ? T(L"原始 1×") : L"%d×", n); return s; }
 static std::wstring texture_name(int n) { return n == 2 ? T(L"智慧放大") : n ? T(L"平滑") : T(L"原版"); }
-static std::wstring times(int percent) { wchar_t s[32]; swprintf(s, 32, L"%d.%02d×", percent / 100, percent % 100); return s; }
+std::wstring texture2d_name(int n) {
+    switch (n) {
+    case 1: return L"Scale2x";
+    case 2: return L"MMPX";
+    case 3: return L"EASU";
+    case 4: return T(L"EASU＋弱 RCAS");
+    case 5: return T(L"EASU＋中 RCAS");
+    case 6: return T(L"EASU＋強 RCAS");
+    default: return T(L"原版");
+    }
+}
+int screen_choice() { return slang_status().requested ? 3 : g_conf.screen_filter == 1 ? 2 : g_conf.filter; }
+void screen_choose(int n) {
+    if(n<0 || n>3) return;
+    if(n!=screen_choice()) { discard_pending_apply(); menu_shader_cancel(); }
+    if (n==3) { g_slang_unavailable_requested=!g_slang_open; request_shader(); return; }
+    if(slang_status().requested || g_slang_profile.enabled) {
+        g_slang.request(false); g_slang_unavailable_requested=false; g_slang_profile.enabled=false;
+        if(!save_shader_profile()) { std::fprintf(stderr,"slang-profile: save failed\n"); osd(T(L"無法儲存 Shader 設定")); }
+    }
+    if (n == 0 || n == 1) { g_conf.filter = n; g_conf.screen_filter = 0; }
+    else if (n == 2) g_conf.screen_filter = 1;      // keep the old scaler under CRT
+}
+std::wstring screen_name(int n) {
+    switch (n) {
+    case 1: return T(L"關閉（柔化）");
+    case 2: return T(L"CRT 掃描線");
+    case 3: return L"CRT-Lottes";
+    default: return T(L"關閉（清晰點陣）");
+    }
+}
+// Selection is saved independently of the result of the last presented draw.
+// The paused overlay can change detail before the renderer has a fresh game
+// picture. Never advertise that future setting as already active.
+static bool screen_waiting_for_picture() {
+    if (!g_screen_seen || g_screen_last.requested != g_conf.screen_filter) return true;
+    if (!g_own || !g_native_rows || !g_rendered_scale) return false;
+    int h = std::min(g_win_h, g_conf.wide ? g_win_w * 9 / 16 : g_win_w * 3 / 4);
+    int scale = g_conf.detail ? g_conf.detail : (h + (int)g_native_rows - 1) / (int)g_native_rows;
+    return g_rendered_scale != std::clamp(scale, 1, 8) || g_rendered_wide != g_conf.wide;
+}
+bool shader_runtime_help_available() {
+    const auto st=slang_status();
+    return st.requested && st.phase==SlangPhase::Failed && slang_runtime_help(st.failure);
+}
+void copy_runtime_help_url() {
+    if(!shader_runtime_help_available())return;
+    const SIZE_T bytes=sizeof kSlangRuntimeDownload;
+    HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,bytes);
+    if(mem) {
+        void* ptr=GlobalLock(mem);
+        if(ptr) {
+            memcpy(ptr,kSlangRuntimeDownload,bytes);GlobalUnlock(mem);
+            if(OpenClipboard(g_wnd)) {
+                if(EmptyClipboard()&&SetClipboardData(CF_UNICODETEXT,mem))mem=nullptr;
+                CloseClipboard();
+            }
+        }
+        if(mem)GlobalFree(mem);
+        else {osd(T(L"已複製 Microsoft 官方下載連結；安裝後請重新開啟遊戲"));return;}
+    }
+    osd(T(L"無法複製下載連結，請見安裝說明"));
+}
+std::wstring screen_status() {
+    std::wstring s = T(L"全畫面狀態：");
+    auto st=slang_status();
+    if(st.requested) {
+        switch(st.phase) {
+          case SlangPhase::Loading: return s+T(L"載入中，沿用原濾鏡");
+          case SlangPhase::Compiling: return s+T(L"編譯中，沿用原濾鏡");
+          case SlangPhase::Ready: return s+T(L"等待安全畫格，沿用原濾鏡");
+          case SlangPhase::Active: return s+(g_slang_committed==st.generation && g_screen_last.external ? T(L"實際啟用") : T(L"等待新畫面（離開暫停選單）"));
+          case SlangPhase::Failed:
+            if(st.failure==SlangFailure::RuntimeMissing)return s+T(L"缺少 Visual C++ x64 執行環境，保留原濾鏡");
+            if(st.failure==SlangFailure::RuntimeOld)return s+T(L"Visual C++ x64 版本過舊，保留原濾鏡");
+            if(st.failure==SlangFailure::CompilerMissing)return s+T(L"缺少 Windows 著色器編譯元件，保留原濾鏡");
+            return s+T(L"套用失敗，保留原濾鏡");
+          default: return s+T(L"載入中，沿用原濾鏡");
+        }
+    }
+    if (g_conf.screen_filter != 1) return s + T(L"關閉新增後處理");
+    if (screen_waiting_for_picture()) return s + T(L"等待新畫面（離開暫停選單）");
+    const auto& a = g_screen_last;
+    if (a.effective == a.requested) return s + T(L"實際啟用");
+    if (a.reason == ScreenFilterResult::UnsupportedSize) {
+        s += T(L"未啟用：尺寸不適用");
+    } else s += T(L"未啟用：暫不可用");
+    s += L" / "; s += a.legacy_smooth ? T(L"柔化") : T(L"清晰點陣");
+    return s;
+}
+std::wstring screen_status_size() {
+    const auto& a = g_screen_last;
+    if (!g_screen_seen || !a.source_w || !a.source_h || !a.target_w || !a.target_h) return {};
+    wchar_t size[120];
+    swprintf(size, std::size(size), L"%u×%u → %u×%u  (%.2f× / %.2f×)", a.source_w, a.source_h,
+             a.target_w, a.target_h, double(a.target_w)/a.source_w, double(a.target_h)/a.source_h);
+    return std::wstring(T(L"尺寸（裁切前）：")) + size;
+}
+static std::wstring sixty_name(int n) { return n ? T(L"每秒 60 張") : T(L"每秒 30 張（原版）"); }
+std::wstring times(int percent) { wchar_t s[32]; swprintf(s, 32, L"%d.%02d×", percent / 100, percent % 100); return s; }
 
-static void window_size();
 static bool g_reshape;                          // the picture's shape was changed in full screen
-static void set_fullscreen(bool on) {
+void set_fullscreen(bool on) {
     static WINDOWPLACEMENT was{sizeof was};
     LONG style = GetWindowLongW(g_wnd, GWL_STYLE);
     if (on) {
@@ -226,56 +476,140 @@ static void set_fullscreen(bool on) {
     g_conf.fullscreen = on;
     if (!on && g_reshape) { g_reshape = false; if (!IsZoomed(g_wnd)) window_size(); }
 }
-static int window_w(int n) { return g_conf.wide ? (240 * n * 16 + 8) / 9 : 320 * n; }
-static void window_size() {
+int window_w(int n) { return g_conf.wide ? (240 * n * 16 + 8) / 9 : 320 * n; }
+void window_size() {
     if (g_conf.fullscreen) return;
     RECT r{0, 0, window_w(g_conf.window), 240 * g_conf.window};
     AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, TRUE, 0, GetDpiForWindow(g_wnd));
     SetWindowPos(g_wnd, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
 }
 
-static void wide_toggle() {
+void wide_toggle() {
     g_conf.wide ^= 1;
     if (g_conf.fullscreen) g_reshape = !g_reshape;
     else if (!IsZoomed(g_wnd)) window_size();
     osd(g_conf.wide ? T(L"畫面比例：16:9") : T(L"畫面比例：4:3（原版）"));
 }
 
-static void menu_set(bool open) {
+static std::wstring slang_wide(const std::string& str) {
+    int n=MultiByteToWideChar(CP_UTF8,0,str.data(),(int)str.size(),nullptr,0);
+    std::wstring w(n,L' '); if(n) MultiByteToWideChar(CP_UTF8,0,str.data(),(int)str.size(),w.data(),n); return w;
+}
+static bool shader_edit_ready(const SlangStatus& st) {
+    return !g_pending_apply && st.requested && st.active && st.phase==SlangPhase::Active &&
+           st.generation==g_slang_committed && g_screen_last.external && !st.params.empty() && st.params.size()<=32;
+}
+bool shader_edit_live() { auto s=slang_status(); return s.requested && s.active && s.phase==SlangPhase::Active && s.generation==g_slang_edit_generation; }
+static bool shader_edit_transaction(const std::map<std::string,float>& target,const char* action,bool cancelling) {
+    if(!shader_edit_live()) return false;
+    auto before=slang_status().params; bool success=true;
+    for(const auto& p:before) {
+        auto v=target.find(p.id); if(v==target.end()) continue;
+        if(v->second==p.value) continue;
+        bool ok=g_slang.set_param(g_slang_edit_generation,p.id,v->second,v->second==p.initial);
+        std::fprintf(stderr,"slang-param: action=%s id=%s value=%.9g ok=%d generation=%llu\n",action,p.id.c_str(),v->second,ok,(unsigned long long)g_slang_edit_generation);
+        if(!ok) { success=false;break; }
+    }
+    if(!success) {
+        bool restored=true;
+        for(const auto& p:before) if(!g_slang.set_param(g_slang_edit_generation,p.id,p.value,p.value==p.initial)) restored=false;
+        if(!restored || cancelling) g_slang.unavailable("shader-parameter transaction rollback failed");
+        osd(T(L"Shader 參數變更失敗"));
+    }
+    ++g_param_revision;
+    if(shader_edit_live()) g_slang_edit=slang_status().params;
+    return success;
+}
+void shader_edit_finish(bool apply) {
+    if(shader_edit_live()) {
+        if(apply) {
+            g_pending_apply=PendingShaderApply{g_slang_edit_generation,g_param_revision,slang_status().params};
+            std::fprintf(stderr,"slang-param: action=apply-pending generation=%llu revision=%llu\n",(unsigned long long)g_slang_edit_generation,(unsigned long long)g_param_revision);
+        } else {
+            discard_pending_apply(); bool ok=shader_edit_transaction(g_slang_before,"revert",true);
+            std::fprintf(stderr,"slang-param: action=cancel generation=%llu ok=%d\n",(unsigned long long)g_slang_edit_generation,ok);
+        }
+    }
+    g_slang_edit.clear(); g_slang_before.clear(); g_slang_edit_generation=0;
+}
+bool shader_edit_begin() {
+    auto st=slang_status();
+    if(!shader_edit_ready(st)) {
+        osd(T(L"Shader 尚未啟用，無法調整參數")); return false;
+    }
+    g_slang_edit_generation=st.generation; g_slang_edit=st.params; g_slang_before.clear();
+    for(const auto& p:st.params) g_slang_before.emplace(p.id,p.value);
+    std::fprintf(stderr,"slang-param: action=open generation=%llu count=%zu\n",(unsigned long long)st.generation,st.params.size());
+    for(const auto& p:st.params) std::fprintf(stderr,"slang-param: id=%s value=%.9g initial=%.9g min=%.9g max=%.9g step=%.9g\n",p.id.c_str(),p.value,p.initial,p.minimum,p.maximum,p.step);
+    return true;
+}
+static void shader_edit_change(SlangParam& p,float v,bool exact_default=false) {
+    if(!shader_edit_live()) return;
+    bool ok=g_slang.set_param(g_slang_edit_generation,p.id,v,exact_default);
+    if(ok) { ++g_param_revision; for(const auto& current:slang_status().params) if(current.id==p.id) p.value=current.value; }
+    std::fprintf(stderr,"slang-param: action=preview id=%s value=%.9g ok=%d generation=%llu\n",p.id.c_str(),p.value,ok,(unsigned long long)g_slang_edit_generation);
+}
+std::wstring shader_edit_name(int row) {
+    if(row==0) return T(L"套用並儲存"); if(row==1) return T(L"取消變更"); if(row==2) return T(L"重設參數");
+    return row>=3 && row-3<(int)g_slang_edit.size() ? slang_wide(g_slang_edit[row-3].description) : std::wstring{};
+}
+std::wstring shader_edit_value(int row) {
+    if(row<3 || row-3>=(int)g_slang_edit.size()) return {}; wchar_t s[64]; swprintf(s,64,L"%.5g",g_slang_edit[row-3].value); return s;
+}
+bool shader_params_ready() { return shader_edit_ready(slang_status()); }
+int shader_edit_rows() { return 3+(int)g_slang_edit.size(); }
+void shader_edit_reset() {
+    std::map<std::string,float> defaults;
+    for(const auto& p:g_slang_edit) defaults.emplace(p.id,p.initial);
+    shader_edit_transaction(defaults,"reset",false);
+}
+bool shader_edit_can(int row,int d) {
+    if(!shader_edit_live() || row<3 || row-3>=(int)g_slang_edit.size() || !d) return false;
+    const auto& p=g_slang_edit[row-3];
+    return p.step>0 && std::isfinite(p.step) && (d<0 ? p.value>p.minimum : p.value<p.maximum);
+}
+void shader_edit_step(int row,int d) {
+    if(!shader_edit_can(row,d)) return;
+    auto& p=g_slang_edit[row-3];
+    float index=(p.value-p.minimum)/p.step;
+    float next=d<0?std::ceil(index-0.00001f)-1:std::floor(index+0.00001f)+1;
+    float last=std::floor((p.maximum-p.minimum)/p.step+0.00001f);
+    float v=next>last ? p.maximum : std::clamp(p.minimum+std::max(0.f,next)*p.step,p.minimum,p.maximum);
+    shader_edit_change(p,v);
+}
+
+void menu_set(bool open) {
     if (open == g_menu_open) return;
-    if (open) { g_page = P_MAIN; g_row = 0; ++g_host_paused; }
-    else { g_mask = 0xFFFFFFFFu; config_save(); --g_host_paused; }
-    if (open) g_osd_until = 0;
+    if (open) {
+        POINT p{};
+        GetCursorPos(&p); ScreenToClient(g_wnd, &p);
+        menu_begin(p.x, p.y);
+        note_end();
+        ++g_host_paused;
+    } else { menu_close(); g_mask = 0xFFFFFFFFu; config_save(); --g_host_paused; }
     g_menu_open = open;
 }
-// The speeds the menus offer; one in between, out of settings.ini, moves to the next in the direction pressed
-static const int kSpeeds[] = {100, 110, 120, 130, 140, 150, 175, 200, 250, 300}, kEnemySpeeds[] = {100, 150, 200, 300};
-template <int N> static int speed_step(const int (&list)[N], int v, int d) {
-    if (d > 0) { for (int s : list) if (s > v) return s; return list[N - 1]; }
-    for (int i = N - 1; i >= 0; --i) if (list[i] < v) return list[i];
-    return list[0];
-}
 static std::wstring enemy_name(int v) { return v == 100 ? T(L"關（原版）") : times(v); }
-static void speed_toggle() {
+void speed_toggle() {
     g_conf.speed_on = !g_conf.speed_on;
     if (g_conf.speed_on && g_conf.speed == 100) g_conf.speed = 150;
     osd(g_conf.speed_on ? T(L"倍速 ") + times(g_conf.speed) : T(L"原速"));
 }
 
-static void lang_set(int to) {
+void lang_set(int to) {
     if (!lang_there()) { osd(T(L"找不到 lang 資料夾裡的翻譯檔")); return; }
     g_sf3_lang = g_conf.lang = to;
     osd(to ? T(L"語言：繁體中文（下一句起）") : T(L"語言：日文（下一句起）"));
 }
 // Fonts with the letters of Traditional Chinese that come with Windows, or with Office
 static const struct { const char* face; const wchar_t* name; } kFonts[] = {{"", L"點陣字（原版風格）"}, {"Microsoft JhengHei", L"微軟正黑體"}, {"MingLiU", L"細明體"}, {"DFKai-SB", L"標楷體"}};
-static std::wstring font_name(const std::string& f) {
+std::wstring font_name(const std::string& f) {
     for (auto& k : kFonts) if (f == k.face) return T(k.name);
     wchar_t w[64] = L"";
     MultiByteToWideChar(CP_UTF8, 0, f.c_str(), -1, w, 64);
     return w;
 }
-static void font_step(int d) {
+void font_step(int d) {
     int n = (int)std::size(kFonts), i = 0;
     for (int k = 0; k < n; ++k) if (g_conf.font == kFonts[k].face) i = k;
     do i = (i + n + d) % n; while (i && !font_there(kFonts[i].face));
@@ -295,7 +629,7 @@ static void font_pick() {                       // any font of the computer
 }
 
 // The quick save: the game's side does it at its next safe moment and says how it went.
-static std::wstring quick_time(bool last) {     // when it was made; empty: there is none
+std::wstring quick_time(bool last) {     // when it was made; empty: there is none
     WIN32_FILE_ATTRIBUTE_DATA d;
     FILETIME l;
     SYSTEMTIME t;
@@ -310,180 +644,29 @@ static void quick_say() {
     if (int k = sf3_quick_said()) osd(said[k]);
 }
 
-static void main_change(int row, int d) {
-    switch (row) {
-    case M_SPEED_ON: speed_toggle(); break;
-    case M_SPEED: g_conf.speed = speed_step(kSpeeds, g_conf.speed, d); break;
-    case M_ENEMY: g_conf.enemy_speed = speed_step(kEnemySpeeds, g_conf.enemy_speed, d); break;
-    case M_VOLUME: g_conf.volume = std::clamp(g_conf.volume + d * 5, 0, 100); break;
-    case M_FULL: set_fullscreen(!g_conf.fullscreen); break;
-    case M_WINDOW: g_conf.window = std::clamp(g_conf.window + d, 1, 8); window_size(); break;
-    case M_DETAIL: g_conf.detail = (g_conf.detail + 9 + d) % 9; break;
-    case M_TEXTURE: g_conf.texture = (g_conf.texture + 3 + d) % 3; break;
-    case M_FILTER: g_conf.filter ^= 1; break;
-    case M_WIDE: wide_toggle(); break;
-    case M_LANG: lang_set(!g_conf.lang); break;
-    case M_FONT: font_step(d); break;
-    case M_SMOOTH: g_conf.smooth ^= 1; break;
-    case M_WATER: g_conf.water ^= 1; break;
-    case M_DEAD: g_conf.deadzone = std::clamp(g_conf.deadzone + d * 5, 5, 90); break;
-    }
-}
-static std::wstring main_value(int row) {
-    wchar_t s[64] = L"";
-    switch (row) {
-    case M_QLOAD: { std::wstring t = quick_time(false); return t.empty() ? T(L"（沒有）") : t; }
-    case M_SPEED_ON: return g_conf.speed_on ? T(L"開") : T(L"關");
-    case M_SPEED: return times(g_conf.speed);
-    case M_ENEMY: return enemy_name(g_conf.enemy_speed);
-    case M_VOLUME: swprintf(s, 64, L"%d%%", g_conf.volume); break;
-    case M_FULL: return g_conf.fullscreen ? T(L"開") : T(L"關");
-    case M_WINDOW: swprintf(s, 64, L"%d × %d", window_w(g_conf.window), 240 * g_conf.window); break;
-    case M_WIDE: return g_conf.wide ? L"16:9" : T(L"4:3（原版）");
-    case M_DETAIL: return detail_name(g_conf.detail);
-    case M_TEXTURE: return texture_name(g_conf.texture);
-    case M_LANG: return !lang_there() ? T(L"日文（找不到 lang 資料夾）") : g_conf.lang ? T(L"繁體中文") : T(L"日文（原版）");
-    case M_FONT: return font_name(g_conf.font);
-    case M_SMOOTH: return g_conf.smooth ? T(L"開") : T(L"關（原版）");
-    case M_WATER: return g_conf.water ? T(L"開") : T(L"關（原版畫法）");
-    case M_FILTER: return g_conf.filter ? T(L"柔化") : T(L"清晰點陣");
-    case M_DEAD: swprintf(s, 64, L"%d%%", g_conf.deadzone); break;
-    }
-    return s;
-}
-static const wchar_t* const kMainName[M_ROWS] = {L"繼續遊戲", L"即時存檔", L"即時讀檔", L"倍速（移動、對話、戰場）", L"倍速數值", L"敵方回合加速", L"減少停頓", L"音量", L"全螢幕", L"語言", L"中文字型", L"視窗大小", L"畫面比例", L"內部解析度", L"貼圖（3D 模型）",
-                                                 L"畫面濾鏡", L"水面修正（船底沉入水中）", L"搖桿推多少才動", L"數值與難度…", L"按鍵設定…", L"結束遊戲"};
-
 static PadConf* g_new_pad;                      // the one the note was about, until another is used
 static void guide_open();
+void window_quit() { menu_shader_cancel(); g_quit = true; }
 // The party's window: the game waits as it does for the menu, which is there again or not when it closes.
 static bool g_party_alone;
-static void party_open(bool alone) {
+void party_open(bool alone) {
+    menu_shader_cancel();
     menu_set(true);
     for (int i = 0; i < 100 && !tune_ready(); ++i) Sleep(5);        // until the game has stopped
     if (!tune_ready()) { if (alone) menu_set(false); osd(T(L"進入遊戲後才能調整")); return; }
     g_party_alone = alone;
-    if (alone) g_page = P_MAIN;
+    if (alone) menu_show(TAB_GAME);
     input_clear();
     party_window_open(g_wnd, [] { input_clear(); if (g_party_alone) menu_set(false); });
 }
 
-static int g_repeats;                           // how often in a row the held direction has come again
-static void keys_leave() { g_page = P_MAIN; g_row = M_KEYS; }
-static void menu_nav(int n, const PadConf* by = nullptr) {
-    if (g_page == P_KEYS) { if (keys_nav(n, by)) keys_leave(); return; }
-    int rows = page_rows(), fast = g_repeats > 40 ? 2 : g_repeats > 12 ? 1 : 0;
-    if (n == N_UP) g_row = (g_row + rows - 1) % rows;
-    if (n == N_DOWN) g_row = (g_row + 1) % rows;
-    if (g_page == P_MAIN) {
-        if (n == N_LEFT) main_change(g_row, -1);
-        if (n == N_RIGHT) main_change(g_row, 1);
-        if (n == N_BACK) menu_set(false);
-        if (n == N_OK) {
-            if (g_row == M_BACK) menu_set(false);
-            else if (g_row == M_QSAVE || g_row == M_QLOAD) { sf3_quick(g_row == M_QSAVE ? QUICK_SAVE : QUICK_LOAD); menu_set(false); }
-            else if (g_row == M_KEYS) { g_page = P_KEYS; keys_open(); }
-            else if (g_row == M_TUNE) { g_page = P_TUNE; g_row = 0; }
-            else if (g_row == M_QUIT) g_quit = true;
-            else main_change(g_row, 1);
-        }
-        return;
-    }
-    if (g_page == P_TUNE) {
-        if (n == N_BACK || (n == N_OK && g_row == T_BACK)) { g_page = P_MAIN; g_row = M_TUNE; return; }
-        if (n == N_OK && g_row == T_UNITS) {
-            if (!g_by_pad) party_open(false);
-            else if (tune_ready()) { unit_open(); g_page = P_UNIT; g_row = 0; } else osd(T(L"進入遊戲後才能調整"));
-            return;
-        }
-        bool act = g_row == T_RESET || g_row == T_BACKUPS;          // these are done, not turned
-        if (n == N_LEFT && !act) tune_change(g_row, -1, fast);
-        if (n == N_OK || (n == N_RIGHT && !act)) tune_change(g_row, 1, fast);
-        return;
-    }
-    if (g_page == P_UNIT) {
-        if (n == N_BACK || (n == N_OK && g_row == U_BACK)) { g_page = P_TUNE; g_row = T_UNITS; return; }
-        if (n == N_LEFT && g_row != U_HEAL && g_row != U_FIELD) unit_change(g_row, -1, fast);
-        if (n == N_OK || (n == N_RIGHT && g_row != U_HEAL && g_row != U_FIELD)) unit_change(g_row, 1, fast);
-        return;
-    }
-}
-
-static D2D1_RECT_F g_panel;                     // where the menu was drawn, for the mouse
-static float g_row_h, g_rows_top, g_back_l, g_back_r;     // ... and the arrow that takes from a number
-static void menu_click(float x, float y) {
-    if (x < g_panel.left || x > g_panel.right || y < g_rows_top) return;
-    int r = (int)((y - g_rows_top) / g_row_h);
-    if (r >= page_rows()) return;
-    g_row = r;
-    // on a number, the left arrow takes from it
-    menu_nav((g_page == P_TUNE || g_page == P_UNIT) && x > g_back_l && x < g_back_r ? N_LEFT : N_OK);
-}
-
-static void draw_menu(float w, float h) {
-    ComPtr<ID2D1SolidColorBrush> b;
-    g_d2d->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1), &b);
-    auto text = [&](const std::wstring& s, float x, float y, float cw, float size, uint32_t rgb, int align = 0, bool bold = false) {
-        ComPtr<IDWriteTextFormat> f;
-        g_write->CreateTextFormat(ui_font(), nullptr, bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
-                                  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, ui_locale(), &f);
-        f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        f->SetTextAlignment(align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER : align == 2 ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
-        b->SetColor(D2D1::ColorF(rgb));
-        g_d2d->DrawText(s.c_str(), (UINT32)s.size(), f.Get(), D2D1::RectF(x, y, x + cw, y + size * 1.6f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-    };
-    auto note = [&] {
-        if (GetTickCount64() >= g_osd_until) return;
-        float s = std::max(14.f, h / 24);
-        s = std::min(s, w / (g_osd.size() + 3.f));          // a long one in a small window
-        b->SetColor(D2D1::ColorF(0, 0, 0, g_menu_open ? .85f : .6f));
-        g_d2d->FillRectangle(D2D1::RectF(s, s * .7f, s * 1.8f + g_osd.size() * s, s * 2.5f), b.Get());
-        text(g_osd, s * 1.4f, s * .8f, w, s, 0xFFFFFF, 0, true);
-    };
-    if (!g_menu_open) { note(); return; }
-    if (g_page == P_KEYS) { b->SetColor(D2D1::ColorF(0, 0, 0, .55f)); g_d2d->FillRectangle(D2D1::RectF(0, 0, w, h), b.Get()); keys_draw(g_d2d.Get(), g_write.Get(), w, h, GetTickCount64() < g_osd_until ? g_osd : L""); return; }
-    b->SetColor(D2D1::ColorF(0, 0, 0, .55f));
-    g_d2d->FillRectangle(D2D1::RectF(0, 0, w, h), b.Get());
-    int rows = page_rows();
-    float rh = std::min(h * .92f / (rows + 3.2f), 46.f), fs = rh * .56f, pw = std::min(w * .96f, rh * (g_page == P_MAIN ? 15.f : 19.f)), ph = rh * (rows + 3.2f);
-    g_panel = D2D1::RectF((w - pw) / 2, (h - ph) / 2, (w + pw) / 2, (h + ph) / 2);
-    g_row_h = rh; g_rows_top = g_panel.top + rh * 1.9f;
-    b->SetColor(D2D1::ColorF(0x10243A, .96f));
-    g_d2d->FillRoundedRectangle(D2D1::RoundedRect(g_panel, 10, 10), b.Get());
-    float x = g_panel.left + rh * .7f, in = pw - rh * 1.4f;
-    const wchar_t* const title[] = {L"SF3-PC-Origin", L"", T(L"數值與難度"), T(L"角色能力")};
-    text(title[g_page], x, g_panel.top + rh * .4f, in, fs * 1.25f, 0xF2D27A, 0, true);
-    for (int r = 0; r < rows; ++r) {
-        float y = g_rows_top + rh * r, ty = y + rh * .06f;
-        bool sel = r == g_row;
-        if (sel) {
-            b->SetColor(D2D1::ColorF(0x2C5B8A));
-            float l = g_panel.left + 6, rr = g_panel.right - 6;
-            g_d2d->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(l, y, rr, y + rh * .95f), 6, 6), b.Get());
-        }
-        uint32_t c = sel ? 0xFFFFFF : 0xD5DEE8;
-        text(g_page == P_MAIN ? T(kMainName[r]) : g_page == P_TUNE ? tune_name(r) : unit_name(r), x, ty, in, fs, c);
-        std::wstring v = g_page == P_MAIN ? main_value(r) : g_page == P_TUNE ? tune_value(r) : unit_value(r);
-        if (sel && !v.empty() && !(g_page == P_MAIN && r == M_QLOAD)) v = L"◀  " + v + L"  ▶";
-        if (!v.empty()) text(v, x, ty, in, fs, sel ? 0xF2D27A : 0x9FB6CC, 2);
-        if (sel) {                                  // where its left arrow is
-            ComPtr<IDWriteTextFormat> f;
-            ComPtr<IDWriteTextLayout> l;
-            DWRITE_TEXT_METRICS m{};
-            g_write->CreateTextFormat(ui_font(), nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fs, ui_locale(), &f);
-            if (!v.empty() && SUCCEEDED(g_write->CreateTextLayout(v.c_str(), (UINT32)v.size(), f.Get(), 9999, 99, &l))) l->GetMetrics(&m);
-            g_back_r = x + in - m.width + fs * 1.8f; g_back_l = v.empty() ? g_back_r : g_back_r - fs * 3;
-        }
-    }
-    std::wstring foot = g_page == P_MAIN ? g_status : g_page == P_TUNE ? tune_foot(g_row) : std::wstring(T(L"改的是目前進度，存檔後才會寫進存檔"));
-    text(foot, x, g_panel.bottom - rh * 1.05f, in, fs * .8f, 0x8AA0B6);
-    note();
-}
-
 // ---- the menu bar ------------------------------------------------------------------------------------------
 // Everything a mouse can reach at the top of the window, with the keys that do the same beside it.
-enum { ID_MENU = 100, ID_SHOT, ID_SHOTS, ID_DISC, ID_QUIT, ID_SPEED_KEY, ID_FULL, ID_SMOOTH, ID_SHARP, ID_WIDE, ID_NARROW, ID_WATER, ID_SMOOTH_CPU, ID_FACES, ID_TITLES, ID_JAPANESE, ID_CHINESE, ID_BOLD, ID_FONT_OTHER, ID_KEYS, ID_KEYS_DEFAULT, ID_TUNE, ID_PARTY, ID_KEEP, ID_GROWTH, ID_FIX, ID_BACKUPS, ID_QSAVE, ID_QLOAD, ID_QLAST, ID_NONE, ID_BLOOD, ID_UI_CHINESE, ID_UI_JAPANESE, ID_GUIDE,
-       ID_SPEED = 1000, ID_WINDOW = 2000, ID_VOLUME = 3000, ID_DEAD = 4000, ID_DETAIL = 5000, ID_FONT = 900, ID_EXP = 6000, ID_GOLD = 7000, ID_FRIENDS = 8000, ID_ENEMY = 9000, ID_SKILL = 10000, ID_TEXTURE = 11000, ID_IMPORTED = 8100 };
+enum { ID_MENU = 100, ID_SHOT, ID_SHOTS, ID_DISC, ID_QUIT, ID_SPEED_KEY, ID_FULL, ID_SMOOTH, ID_SHARP, ID_WIDE, ID_NARROW, ID_WATER, ID_SMOOTH_CPU, ID_FACES, ID_TITLES, ID_JAPANESE, ID_CHINESE, ID_BOLD, ID_FONT_OTHER, ID_KEYS, ID_KEYS_DEFAULT, ID_TUNE, ID_PARTY, ID_KEEP, ID_GROWTH, ID_FIX, ID_BACKUPS, ID_QSAVE, ID_QLOAD, ID_QLAST, ID_NONE, ID_BLOOD, ID_UI_CHINESE, ID_UI_JAPANESE, ID_GUIDE, ID_CURSE, ID_FILL,
+       ID_SPEED = 1000, ID_WINDOW = 2000, ID_VOLUME = 3000, ID_DEAD = 4000, ID_DETAIL = 5000, ID_FONT = 900, ID_EXP = 6000, ID_GOLD = 7000, ID_FRIENDS = 8000, ID_ENEMY = 9000, ID_SKILL = 10000, ID_TEXTURE = 11000, ID_IMPORTED = 8100, ID_TEXTURE2D = 12000, ID_SCREEN_EFFECT = 13000, ID_SLANG = 13005, ID_SLANG_PARAMS = 13006, ID_SLANG_RUNTIME_HELP = 13007, ID_SIXTY = 14000 };
+static_assert(ID_TEXTURE+2 < ID_TEXTURE2D && ID_TEXTURE2D+material_filter::Count-1 < ID_SCREEN_EFFECT &&
+              ID_SCREEN_EFFECT+2 < ID_SLANG && ID_SLANG < ID_SLANG_PARAMS && ID_SLANG_PARAMS < ID_SLANG_RUNTIME_HELP && ID_SLANG_RUNTIME_HELP < ID_SIXTY &&
+              ID_FRIENDS+3 < ID_IMPORTED && ID_IMPORTED+3 < ID_ENEMY, "native command IDs overlap");
 static const PadConf* g_pad_used = &g_conf.xbox;     // the kind of controller whose names the menus and notes give
 static std::vector<PadConf*> g_pads_here;       // the kinds that are connected
 static std::wstring keys_of(int action) {
@@ -502,8 +685,7 @@ static void guide_open() {                      // the guided setup, straight fr
                : std::find(g_pads_here.begin(), g_pads_here.end(), g_pad_used) != g_pads_here.end() ? const_cast<PadConf*>(g_pad_used) : g_pads_here.empty() ? nullptr : g_pads_here[0];
     if (!c) return;
     menu_set(true);
-    g_page = P_KEYS;
-    keys_open(c);
+    menu_show(TAB_KEYS, c);
 }
 static void bar_fill(HMENU m, int which) {
     while (DeleteMenu(m, 0, MF_BYPOSITION)) {}
@@ -516,6 +698,19 @@ static void bar_fill(HMENU m, int which) {
         InsertMenuItemW(m, (UINT)GetMenuItemCount(m), TRUE, &i);
     };
     auto line = [&] { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); };
+    auto filter_group = [&](const wchar_t* title, const auto& name, int selected, const auto& ids) {
+        HMENU sub = CreatePopupMenu();
+        if (!sub) return;
+        for (int n = 0; n < (int)std::size(ids); ++n) {
+            std::wstring label = name(n);
+            MENUITEMINFOW i{sizeof i, MIIM_ID | MIIM_STRING | MIIM_STATE | MIIM_FTYPE};
+            i.fType = MFT_RADIOCHECK;
+            i.fState = selected == n ? MFS_CHECKED : 0;
+            i.wID = (UINT)ids[n]; i.dwTypeData = (LPWSTR)label.c_str();
+            InsertMenuItemW(sub, (UINT)n, TRUE, &i);
+        }
+        if (!AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, title)) DestroyMenu(sub);
+    };
     wchar_t s[128];
     switch (which) {
     case 0:
@@ -585,12 +780,29 @@ static void bar_fill(HMENU m, int which) {
         line();
         for (int v = 0; v <= 8; v = v < 4 ? v + 1 : v + 2) add(ID_DETAIL + v, T(L"內部解析度：") + detail_name(v), g_conf.detail == v, true);
         line();
-        for (int v = 0; v < 3; ++v) add(ID_TEXTURE + v, T(L"3D 模型貼圖：") + texture_name(v), g_conf.texture == v, true);
+        for (int v = 0; v < 2; ++v) add(ID_SIXTY + v, T(L"畫面更新：") + sixty_name(v), g_conf.sixty == v, true);
         line();
-        add(ID_SMOOTH, T(L"濾鏡：柔化"), g_conf.filter == 1, true);
-        add(ID_SHARP, T(L"濾鏡：清晰點陣"), g_conf.filter == 0, true);
+        {
+            int ids[material_filter::Count];
+            for (int n = 0; n < material_filter::Count; ++n) ids[n] = ID_TEXTURE2D + n;
+            filter_group(T(L"2D 素材濾鏡"), texture2d_name, g_conf.texture2d, ids);
+        }
+        {
+            const int ids[] = {ID_TEXTURE, ID_TEXTURE + 1, ID_TEXTURE + 2};
+            filter_group(T(L"3D 材質濾鏡"), texture_name, g_conf.texture, ids);
+        }
+        {
+            const int ids[] = {ID_SHARP, ID_SMOOTH, ID_SCREEN_EFFECT + 2, ID_SLANG};
+            filter_group(T(L"全畫面濾鏡"), screen_name, screen_choice(), ids);
+            add(ID_SLANG_PARAMS, T(L"Shader 參數…"));
+            EnableMenuItem(m, ID_SLANG_PARAMS, MF_BYCOMMAND | (shader_params_ready() ? MF_ENABLED : MF_GRAYED));
+            add(ID_NONE, screen_status());
+            if(shader_runtime_help_available())add(ID_SLANG_RUNTIME_HELP,T(L"複製 Microsoft x64 Runtime 下載連結"));
+            if (auto size = screen_status_size(); !size.empty()) add(ID_NONE, size);
+        }
         line();
         add(ID_WATER, T(L"水面修正（船底沉入水中）"), g_conf.water == 1);
+        add(ID_FILL, T(L"攻擊畫面填滿（去除上下黑邊）"), g_conf.fill == 1);
         if (faces_there()) add(ID_FACES, T(L"光轉頭像用特典光碟重繪版"), g_conf.faces == 1);
         break;
     case 3:
@@ -644,6 +856,7 @@ static void bar_fill(HMENU m, int which) {
         line();
         add(ID_GROWTH, T(L"升級成長每次都是最大值"), g_tune.growth);
         add(ID_FIX, T(L"修正原版資料錯誤（加洛修、巴納德的成長，敵人強度的順序）"), g_tune.fix);
+        add(ID_CURSE, T(L"詛咒的武器與飾品失去詛咒效果"), g_tune.uncurse);
         if (g_sf3_scenario == 2) add(ID_BLOOD, T(L"隱藏挑戰：神殿戰可以與血雨部隊為敵"), g_tune.blood);
         line();
         add(ID_BACKUPS, T(L"開啟存檔備份資料夾"));
@@ -665,7 +878,14 @@ static bool disc_is_ours(const std::string& cue);
 static void tune_to(int row, int& v, int to) {
     for (int i = 0; i < 8 && v != to; ++i) tune_change(row, 1, 0);
 }
+void ui_set(int to) {
+    g_ui = g_conf.ui = to;
+    for (int i = 0; i < kBars; ++i) ModifyMenuW(g_bar, (UINT)i, MF_BYPOSITION | MF_POPUP, (UINT_PTR)GetSubMenu(g_bar, i), T(kBarName[i]));
+    if (!g_conf.fullscreen) DrawMenuBar(g_wnd);
+}
 static void bar_command(int id) {
+    if(id==ID_KEYS || id==ID_GUIDE || id==ID_TUNE || id==ID_PARTY || id==ID_QUIT || id==ID_TITLES)
+        menu_shader_cancel();
 #ifdef SF3_NATIVE
     if (!g_cfg.media.empty() && id >= ID_IMPORTED && id < ID_IMPORTED + 4) {
         if (g_quit || g_pending_title != -1) return;
@@ -678,6 +898,7 @@ static void bar_command(int id) {
                                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
         });
         if (result == imported::SwitchDecision::selected) {
+            menu_shader_cancel();
             g_pending_title = selected;
             g_quit = true;
         } else if (result == imported::SwitchDecision::unavailable) {
@@ -688,6 +909,17 @@ static void bar_command(int id) {
 #endif
     if (id >= ID_DETAIL && id <= ID_DETAIL + 8) g_conf.detail = id - ID_DETAIL;
     else if (id >= ID_TEXTURE && id <= ID_TEXTURE + 2) g_conf.texture = id - ID_TEXTURE;
+    else if (id >= ID_TEXTURE2D && id < ID_TEXTURE2D + material_filter::Count) g_conf.texture2d = id - ID_TEXTURE2D;
+    else if (id == ID_SCREEN_EFFECT + 2) screen_choose(2);
+    else if (id == ID_SLANG) screen_choose(3);
+    else if (id == ID_SLANG_RUNTIME_HELP) copy_runtime_help_url();
+    else if (id == ID_SLANG_PARAMS) {
+        if(!menu_is_shader()) {
+            if(shader_params_ready()) { menu_set(true); menu_show_shader(); }
+            else shader_edit_begin(); // localized unavailable indication; readiness refuses opening
+        }
+    }
+    else if (id == ID_SIXTY || id == ID_SIXTY + 1) g_conf.sixty = id - ID_SIXTY;
     else     if (id >= ID_SPEED && id <= ID_SPEED + 300) {
         int v = id - ID_SPEED;
         g_conf.speed_on = v > 100;
@@ -719,7 +951,7 @@ static void bar_command(int id) {
     }
     case ID_DISC: {
 #ifdef SF3_NATIVE
-        if (!g_cfg.media.empty()) return;  // local titles use ID_IMPORTED only
+        if (!g_cfg.media.empty()) return;
 #endif
         std::string c = pick_disc();
         if (!c.empty()) { g_conf.disc = c; osd(T(L"下次啟動時使用新的映像")); }
@@ -731,28 +963,28 @@ static void bar_command(int id) {
 #endif
     case ID_SPEED_KEY: speed_toggle(); break;
     case ID_FULL: set_fullscreen(!g_conf.fullscreen); break;
-    case ID_SMOOTH: g_conf.filter = 1; break;
-    case ID_SHARP: g_conf.filter = 0; break;
+    case ID_SMOOTH: screen_choose(1); break;
+    case ID_SHARP: screen_choose(0); break;
     case ID_WIDE: if (!g_conf.wide) wide_toggle(); break;
     case ID_NARROW: if (g_conf.wide) wide_toggle(); break;
     case ID_JAPANESE: case ID_CHINESE: lang_set(id == ID_CHINESE); break;
     case ID_UI_CHINESE: case ID_UI_JAPANESE:
-        g_ui = g_conf.ui = id == ID_UI_JAPANESE;
-        for (int i = 0; i < kBars; ++i) ModifyMenuW(g_bar, (UINT)i, MF_BYPOSITION | MF_POPUP, (UINT_PTR)GetSubMenu(g_bar, i), T(kBarName[i]));
-        DrawMenuBar(g_wnd);
+        ui_set(id == ID_UI_JAPANESE);
         break;
     case ID_BOLD: g_conf.bold ^= 1; break;
     case ID_FONT_OTHER: font_pick(); break;
     case ID_FACES: g_sf3_faces = g_conf.faces ^= 1; osd(T(L"之後讀取的頭像會用") + std::wstring(g_conf.faces ? T(L"特典重繪版") : T(L"原版"))); break;
     case ID_SMOOTH_CPU: g_conf.smooth ^= 1; osd(g_conf.smooth ? T(L"減少停頓：開") : T(L"減少停頓：關")); break;
     case ID_WATER: g_conf.water ^= 1; osd(g_conf.water ? T(L"水面修正：開") : T(L"水面修正：關")); break;
-    case ID_KEYS: menu_set(true); g_page = P_KEYS; keys_open(); break;
+    case ID_FILL: g_conf.fill ^= 1; osd(g_conf.fill ? T(L"攻擊畫面填滿：開") : T(L"攻擊畫面填滿：關")); break;
+    case ID_KEYS: menu_set(true); menu_show(TAB_KEYS); break;
     case ID_GUIDE: guide_open(); break;
-    case ID_TUNE: menu_set(true); g_page = P_TUNE; g_row = 0; break;
+    case ID_TUNE: menu_set(true); menu_show(TAB_TUNE); break;
     case ID_PARTY: party_open(!g_menu_open); break;
     case ID_KEEP: tune_change(T_KEEP, 1, 0); break;
     case ID_GROWTH: tune_change(T_GROWTH, 1, 0); break;
     case ID_FIX: tune_change(T_FIX, 1, 0); break;
+    case ID_CURSE: tune_change(T_CURSE, 1, 0); break;
     case ID_BLOOD: tune_change(T_BLOOD, 1, 0); break;
     case ID_BACKUPS: tune_change(T_BACKUPS, 1, 0); break;
     case ID_KEYS_DEFAULT:
@@ -785,11 +1017,71 @@ static void grab(ID3D11Texture2D* back) {
     std::thread([path = exe_dir() + n, f = std::move(f)] { write_png(path, f); }).detach();
 }
 
-static bool draw() {
+static double g_draw_submit_ms;
+static bool g_draw_presented;
+// Optional delayed GPU screen-pass measurements, each result carries its own historical frame tag.
+static struct ScreenTiming {
+    struct Slot { ComPtr<ID3D11Query> d,a,b; bool pending=false; int field=0; uint64_t generation=0,compile=0,source_epoch=0,source_field=0,draw_seq=0; SourceKind kind=SourceKind::None; SlangPhase phase=SlangPhase::Original; bool requested=false,active=false,external=false; };
+    Slot slots[8]; bool initialized=false,available=true; unsigned samples=0, valid=0, ring_full=0, unavailable=0, capped=0, disjoint=0, errors=0;
+    const char* skip=nullptr;
+    void record(const Slot& s,const char* outcome,double ms=-1) {
+        std::fprintf(stderr,"slang-gpu: field=%d screen_ms=%.5f phase=%s requested=%d active=%d generation=%llu compile=%llu external=%d outcome=%s kind=%s source_epoch=%llu source_field=%llu draw_seq=%llu\n",
+                     s.field,ms,slang_phase(s.phase),s.requested,s.active,(unsigned long long)s.generation,
+                     (unsigned long long)s.compile,s.external,outcome,source_kind_name(s.kind),(unsigned long long)s.source_epoch,(unsigned long long)s.source_field,(unsigned long long)s.draw_seq);
+    }
+    void tag(Slot& s,bool external) {
+        const auto st=slang_status();
+        s.field=g_draw_field;s.generation=st.generation;s.compile=st.compile_count;s.phase=st.phase;
+        s.requested=st.requested;s.active=st.active;s.external=external;
+        s.kind=g_source_kind;s.source_epoch=g_source_epoch;s.source_field=g_source_field;s.draw_seq=g_draw_seq;
+    }
+    Slot* begin(bool timed) {
+        skip=nullptr;
+        if(!timed)return nullptr;
+        if(!available) { ++unavailable; skip="unavailable"; return nullptr; }
+        if(!initialized) {
+            initialized=true;
+            for(auto& s:slots) {
+                D3D11_QUERY_DESC dis{D3D11_QUERY_TIMESTAMP_DISJOINT,0}, ts{D3D11_QUERY_TIMESTAMP,0};
+                if(FAILED(g_dev->CreateQuery(&dis,&s.d)) || FAILED(g_dev->CreateQuery(&ts,&s.a)) || FAILED(g_dev->CreateQuery(&ts,&s.b))) {available=false; ++unavailable; skip="query-create"; return nullptr;}
+            }
+        }
+        for(auto& s:slots) if(s.pending) {
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{}; UINT64 a=0,b=0;
+            HRESULT hd=g_ctx->GetData(s.d.Get(),&d,sizeof d,D3D11_ASYNC_GETDATA_DONOTFLUSH), ha=g_ctx->GetData(s.a.Get(),&a,sizeof a,D3D11_ASYNC_GETDATA_DONOTFLUSH), hb=g_ctx->GetData(s.b.Get(),&b,sizeof b,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            if(FAILED(hd)||FAILED(ha)||FAILED(hb)) { ++errors; record(s,"query-error"); s.pending=false; available=false; continue; }
+            if(hd!=S_OK||ha!=S_OK||hb!=S_OK)continue;
+            if(d.Disjoint) { ++disjoint; record(s,"disjoint"); s.pending=false; continue; }
+            if(!d.Frequency||b<a) { ++errors; record(s,"invalid-timestamp"); s.pending=false; continue; }
+            s.pending=false; ++valid; record(s,"valid",(b-a)*1000.0/d.Frequency);
+        }
+        if(!available) { ++unavailable; skip="unavailable"; return nullptr; }
+        if(samples>=20000) { ++capped; skip="sample-cap"; return nullptr; }
+        for(auto& s:slots)if(!s.pending){g_ctx->Begin(s.d.Get());g_ctx->End(s.a.Get());++samples;return &s;}
+        ++ring_full; skip="ring-full"; return nullptr; // GPU backlog: never wait or recycle an outstanding slot.
+    }
+    void end(Slot* s,bool external) {
+        if(!s) { if(skip) { Slot missed; tag(missed,external); record(missed,skip); } return; }
+        g_ctx->End(s->b.Get());g_ctx->End(s->d.Get());
+        tag(*s,external);s->pending=true;
+    }
+    void finish() {
+        if(!initialized)return;
+        unsigned pending=0;
+        for(auto& s:slots) { if(s.pending) { ++pending; record(s,"tail-unresolved"); } s=Slot{}; }
+        std::fprintf(stderr,"slang-gpu-summary: submitted=%u valid=%u skipped=%u ring_full=%u unavailable=%u capped=%u disjoint=%u errors=%u pending=%u\n",
+                     samples,valid,ring_full+unavailable+capped,ring_full,unavailable,capped,disjoint,errors,pending);
+        initialized=false;
+    }
+} g_screen_timing;
+static bool draw(bool timed) {
+    g_draw_presented=false;
+    LARGE_INTEGER began{}; if(timed)QueryPerformanceCounter(&began);
     RECT r;
     GetClientRect(g_wnd, &r);
     int w = r.right, h = r.bottom;
     if (w <= 0 || h <= 0) return true;
+    ++g_draw_seq;
     if (w != g_win_w || h != g_win_h) {
         g_ctx->ClearState();
         g_d2d->SetTarget(nullptr);
@@ -803,25 +1095,35 @@ static bool draw() {
     const float black[4] = {0, 0, 0, 1};
     g_ctx->ClearRenderTargetView(rt.Get(), black);
     if (g_srv) {
-        float dw = (float)w, dh = (float)h, shape = g_across > 1 ? 16.f / 9 : 4.f / 3;
-        if (dw > dh * shape) dw = dh * shape; else dh = dw / shape;
-        dw = dh * 4 / 3 * g_across;                         // whole dots make a wide picture a hair wider than 16:9
-        D3D11_VIEWPORT vp{(float)(int)((w - dw) / 2), (float)(int)((h - dh) / 2), dw, dh, 0, 1};
-        DisplayCB c{(float)g_tex_w, (float)g_tex_h, dw, dh, g_conf.filter, {}};
-        g_ctx->UpdateSubresource(g_cb.Get(), 0, nullptr, &c, 0, 0);
-        g_ctx->OMSetRenderTargets(1, rt.GetAddressOf(), nullptr);
-        g_ctx->RSSetViewports(1, &vp);
-        g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        g_ctx->VSSetShader(g_vs.Get(), nullptr, 0);
-        g_ctx->PSSetShader(g_ps.Get(), nullptr, 0);
-        g_ctx->PSSetShaderResources(0, 1, g_srv.GetAddressOf());
-        g_ctx->PSSetSamplers(0, 1, g_linear.GetAddressOf());
-        g_ctx->PSSetConstantBuffers(0, 1, g_cb.GetAddressOf());
-        g_ctx->Draw(3, 0);
-        ID3D11RenderTargetView* none = nullptr;
-        g_ctx->OMSetRenderTargets(1, &none, nullptr);
+        // Process only the composed video; Direct2D host UI remains below this
+        // block, and F12 reads the actual presented viewport afterwards.
+        auto* timing_slot=g_screen_timing.begin(timed);
+        const auto now = g_screen.draw(rt.Get(), g_srv.Get(), (UINT)g_tex_w, (UINT)g_tex_h, g_native_rows,
+                                       (UINT)w, (UINT)h, g_across, g_conf.screen_filter, g_conf.filter != 0, &g_slang, (uint64_t)g_draw_field, source_allows_activate());
+        g_screen_timing.end(timing_slot,now.external);
+        static ScreenFilterResult prev;
+        const bool changed = now.requested != prev.requested || now.effective != prev.effective || now.reason != prev.reason;
+        if ((now.requested || prev.requested || now.external || prev.external || slang_status().requested) &&
+            (changed || now.external!=prev.external || now.source_w != prev.source_w || now.source_h != prev.source_h ||
+             now.target_w != prev.target_w || now.target_h != prev.target_h || now.legacy_smooth != prev.legacy_smooth ||
+             now.viewport.TopLeftX!=prev.viewport.TopLeftX || now.viewport.TopLeftY!=prev.viewport.TopLeftY ||
+             now.viewport.Width!=prev.viewport.Width || now.viewport.Height!=prev.viewport.Height)) {
+            std::fprintf(stderr, "screen-filter: selected=%d effective=%d fallback=%s reason=%d source=%ux%u target=%ux%u viewport=%.1f,%.1f %.1fx%.1f\n",
+                now.requested, now.effective, now.legacy_smooth ? "smooth" : "sharp", (int)now.reason, now.source_w, now.source_h,
+                now.target_w, now.target_h, now.viewport.TopLeftX, now.viewport.TopLeftY, now.viewport.Width, now.viewport.Height);
+        }
+        if (changed && now.requested == 1 && now.reason == ScreenFilterResult::Unavailable)
+            osd(T(L"全畫面濾鏡：無法啟用，沿用原顯示方式"));
+        prev = now;
+        g_screen_last = now; g_screen_seen = now.source_w && now.source_h && now.target_w && now.target_h;
+        auto st=slang_status(); static SlangStatus old; static bool old_external;
+        if(st.phase!=old.phase || st.generation!=old.generation || st.compile_count!=old.compile_count || st.requested!=old.requested || st.active!=old.active || st.failure!=old.failure || st.win32_error!=old.win32_error || now.external!=old_external) {
+            std::fprintf(stderr,"slang-screen: phase=%s requested=%d active=%d generation=%llu compile=%llu external=%d failure=%d win32_error=%u\n",slang_phase(st.phase),st.requested,st.active,(unsigned long long)st.generation,(unsigned long long)st.compile_count,now.external,(int)st.failure,st.win32_error);
+            if(st.requested) osd(screen_status()); old=st; old_external=now.external;
+        }
+        if(!g_menu_open && st.requested && (st.phase==SlangPhase::Loading || st.phase==SlangPhase::Compiling || st.phase==SlangPhase::Ready)) osd(screen_status());
     }
-    if (g_menu_open || GetTickCount64() < g_osd_until) {
+    if (g_menu_open || note_on()) {
         ComPtr<IDXGISurface> surf;
         ComPtr<ID2D1Bitmap1> bmp;
         HR(back.As(&surf));
@@ -830,12 +1132,23 @@ static bool draw() {
         HR(g_d2d->CreateBitmapFromDxgiSurface(surf.Get(), &p, &bmp));
         g_d2d->SetTarget(bmp.Get());
         g_d2d->BeginDraw();
-        draw_menu((float)w, (float)h);
-        g_d2d->EndDraw();
+        if(g_menu_open) menu_draw(g_d2d.Get(),g_write.Get(),(float)w,(float)h,g_status);
+        else note_draw(g_d2d.Get(),g_write.Get(),(float)w,(float)h);
+        HRESULT overlay_result=g_d2d->EndDraw();
         g_d2d->SetTarget(nullptr);
+        HR(overlay_result);
     }
     if (g_grab.exchange(false)) grab(back.Get());
+    if(timed) { LARGE_INTEGER ended{},freq; QueryPerformanceCounter(&ended); QueryPerformanceFrequency(&freq);
+        g_draw_submit_ms=(ended.QuadPart-began.QuadPart)*1000.0/freq.QuadPart; }
     HRESULT hr = g_swap->Present(1, 0);
+    g_draw_presented=hr==S_OK;
+    if(g_draw_presented) ++g_present_seq;
+    if(g_draw_presented && g_srv && source_allows_activate()) {
+        auto st=slang_status();
+        slang_commit_active(st,g_screen_last.external,g_draw_field);
+        apply_after_draw(st,g_screen_last.external);
+    }
     if (hr == DXGI_STATUS_OCCLUDED) Sleep(10);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) { std::fprintf(stderr, "the graphics device was lost\n"); return false; }
     return true;
@@ -850,11 +1163,13 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     case WM_INITMENUPOPUP: for (int i = 0; g_bar && i < kBars; ++i) if (GetSubMenu(g_bar, i) == (HMENU)a) bar_fill((HMENU)a, i); return 0;
     case WM_ENTERMENULOOP: input_clear(); g_bar_open = true; ++g_host_paused; return 0;     // the game waits while it is open
     case WM_EXITMENULOOP: g_bar_open = false; --g_host_paused; g_mask = 0xFFFFFFFFu; return 0;
-    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN:
-        g_repeats = 0;
-        if (g_menu_open && g_page == P_KEYS) { bool leave; keys_mouse((float)GET_X_LPARAM(b), (float)GET_Y_LPARAM(b), m == WM_RBUTTONDOWN, leave); if (leave) keys_leave(); }
-        else if (g_menu_open && m == WM_LBUTTONDOWN) menu_click((float)GET_X_LPARAM(b), (float)GET_Y_LPARAM(b));
+    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_LBUTTONUP: case WM_MOUSEMOVE:
+        if (m == WM_LBUTTONDOWN && g_menu_open) SetCapture(w);              // a slider follows the mouse also outside of it
+        if (m == WM_LBUTTONUP) ReleaseCapture();
+        if (g_menu_open) menu_mouse(m, (float)GET_X_LPARAM(b), (float)GET_Y_LPARAM(b));
         return 0;
+    case WM_MOUSEWHEEL: if (g_menu_open) menu_mouse(m, 0, 0, GET_WHEEL_DELTA_WPARAM(a)); return 0;
+    case WM_CAPTURECHANGED: if (g_menu_open) menu_mouse(WM_LBUTTONUP, 0, 0); return 0;
     case WM_DEVICECHANGE: input_look(); break;
     case WM_SYSKEYDOWN: if (a == VK_RETURN) { set_fullscreen(!g_conf.fullscreen); return 0; } break;
     case WM_SYSCHAR: return 0;
@@ -862,21 +1177,8 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     case WM_KEYUP: input_key((int)a, false); return 0;
     case WM_KEYDOWN: {
         int vk = (int)a;
-        if (g_menu_open && g_page == P_KEYS) {
-            if (keys_busy() && b >> 30 & 1) return 0;
-            if (keys_key(vk)) return 0;
-        }
         if (g_menu_open) {
-            g_repeats = b >> 30 & 1 ? g_repeats + 1 : 0;
-            switch (vk) {
-            case VK_UP: menu_nav(N_UP); break;
-            case VK_DOWN: menu_nav(N_DOWN); break;
-            case VK_LEFT: menu_nav(N_LEFT); break;
-            case VK_RIGHT: menu_nav(N_RIGHT); break;
-            case VK_RETURN: if (!(b >> 30 & 1)) menu_nav(N_OK); break;
-            case VK_ESCAPE: if (!(b >> 30 & 1)) menu_nav(N_BACK); return 0;     // not also the action that opens the menu
-            case VK_DELETE: menu_nav(N_CLEAR); break;
-            }
+            if (menu_key(vk, b >> 30 & 1)) return 0;
         } else if (vk == VK_F3 && !(b >> 30 & 1) && std::none_of(&g_conf.key[0][0], &g_conf.key[0][0] + ACT_COUNT * kBinds, [](int k) { return k == VK_F3; })) guide_open();
         if (!(b >> 30 & 1)) input_key(vk, true);        // not the repeats of a key that is held
         return 0;
@@ -898,7 +1200,7 @@ static void pads_changed(const std::vector<PadNow>& pads) {
         const int m = c->bind[ACT_MENU][0] >= 0 ? c->bind[ACT_MENU][0] : c->bind[ACT_MENU][1];
         if (first) g_new_pad = c;
         osd(pad_title(*c) + (first ? T(L"：可以用了。按鍵不對請按 F3 依序設定") : m >= 0 ? T(L"　選單：") + pad_name(c->type, m) : T(L"：已連接")));
-        g_osd_until += first ? 6500 : 2000;
+        note_longer(first ? 6500 : 2000);
         if (first) { c->keep = true; if (!g_menu_open) config_save(); }
     }
     for (PadConf* c : g_pads_here) if (c->type != PT_XBOX && std::find(now.begin(), now.end(), c) == now.end()) osd(pad_title(*c) + T(L"：已拔除"));
@@ -909,6 +1211,7 @@ static void pads_changed(const std::vector<PadNow>& pads) {
 static void poll_actions() {
     static uint32_t was, was_nav;
     static ULONGLONG repeat;
+    static int repeats;
     const std::vector<PadNow> pads = input_pads();
     uint32_t a = input_actions(pads), nav = 0, edge = a & ~was;
     bool open = g_menu_open;
@@ -918,16 +1221,14 @@ static void poll_actions() {
     pads_changed(pads);
     uint32_t pe = nav & ~was_nav;
     if (party_window()) { was_nav = nav; return; }
-    if (open && g_page == P_KEYS && keys_pads(pads)) { was_nav = nav; return; }
+    if (open && menu_on_keys() && keys_pads(pads)) { was_nav = nav; return; }
     if (open) {
         ULONGLONG t = GetTickCount64();
         for (int d = N_UP; d <= N_RIGHT; ++d) {
-            if (pe >> d & 1) { g_repeats = 0; menu_nav(d, by); repeat = t + 400; }
-            else if ((nav >> d & 1) && t >= repeat) { ++g_repeats; menu_nav(d, by); repeat = t + 90; }
+            if (pe >> d & 1) { repeats = 0; menu_nav(d, by); repeat = t + 400; }
+            else if ((nav >> d & 1) && t >= repeat) { menu_nav(d, by, ++repeats); repeat = t + 90; }
         }
-        g_by_pad = true;
-        for (int n = N_OK; n <= N_NEXT; ++n) if ((pe >> n & 1) && (n < N_PREV || g_page == P_KEYS)) { g_repeats = 0; menu_nav(n, by); break; }
-        g_by_pad = false;
+        for (int n = N_OK; n <= N_NEXT; ++n) if (pe >> n & 1) { menu_nav(n, by); break; }
     }
     was_nav = nav;
     if ((edge >> ACT_MENU & 1) && open == g_menu_open) {
@@ -961,12 +1262,20 @@ static bool window_open() {
     ShowWindow(g_wnd, SW_SHOW);
     if (full) set_fullscreen(true);
     osd(T(L"選單：") + key_name(g_conf.key[ACT_MENU][0]) + T(L" 或手把 ") + pad_name(PT_XBOX, g_conf.xbox.bind[ACT_MENU][0]));
-    g_osd_until += 2500;
+    note_longer(2500);
     return true;
 }
 
+static void finish_shader_owner() {
+    discard_pending_apply();
+    menu_close();
+    g_screen_timing.finish();
+    g_slang.shutdown();
+    g_profile_writer.finish();
+}
 static void window_thread() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    struct OwnerCleanup { ~OwnerCleanup() { finish_shader_owner(); CoUninitialize(); } } cleanup;
     if (!window_open()) { g_failed = true; g_ready = true; return; }
     std::fprintf(stderr, "window: Direct3D 11 on %s\n", g_gpu_name.c_str());
     g_ready = true;
@@ -974,11 +1283,13 @@ static void window_thread() {
     Frame f;
     VideoState st;
     ULONGLONG status_at = 0;
-    for (;;) {
+    while(!g_host_finish) {
         MSG m;
-        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) if (!party_window_message(m)) { TranslateMessage(&m); DispatchMessageW(&m); }
+        bool stirred = false;                       // the menu is drawn anew when something has happened, else ten times a second
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) if (stirred = true; !party_window_message(m)) { TranslateMessage(&m); DispatchMessageW(&m); }
         poll_actions();
         quick_say();
+        if(g_profile_writer.failed()) osd(T(L"無法儲存 Shader 設定"));
         if (GetTickCount64() >= status_at) {
             status_at = GetTickCount64() + 1000;
             wchar_t s[300], gpu[200];
@@ -989,14 +1300,30 @@ static void window_thread() {
         bool fresh = false;
         {
             std::lock_guard<std::mutex> l(g_lock);
-            if (g_have_new) { if (g_own) std::swap(st, g_new_state); else std::swap(f, g_new); g_have_new = false; fresh = true; }
+            if (g_have_new) { if (g_own) std::swap(st, g_new_state); else std::swap(f, g_new); g_have_new = false; fresh = true; g_draw_field=g_made.load(); }
         }
-        if (g_own && (fresh || g_menu_open) ? !render(st, !fresh) : fresh && !upload(f)) { g_failed = true; g_quit = true; return; }
         static ULONGLONG drawn;
-        bool overlay = g_menu_open || GetTickCount64() < g_osd_until + 100;
+        const bool menu = g_menu_open && (menu_redraw() || stirred || GetTickCount64() - drawn > 100);
+        if (g_own && (fresh || menu) ? !render(st, !fresh) : fresh && !upload(f)) { g_failed = true; g_quit = true; return; }
+        static bool noted;                          // once more after the note is gone
+        const bool note = note_on(), overlay = menu || (!g_menu_open && (note || noted));
+        noted = note;
         if (fresh || overlay || GetTickCount64() - drawn > 100) {
             WaitForSingleObjectEx(g_latency, 100, TRUE);
-            if (!draw()) { g_failed = true; g_quit = true; return; }
+            LARGE_INTEGER draw_end{};
+            static const bool timing=std::getenv("SF3_TEST_SLANG_TIMING") && std::strcmp(std::getenv("SF3_TEST_SLANG_TIMING"),"1")==0;
+            if (!draw(timing && fresh && !g_menu_open && !g_bar_open)) { g_failed = true; g_quit = true; return; }
+            if(timing && fresh && g_draw_presented && !g_menu_open && !g_bar_open) {
+                LARGE_INTEGER freq; QueryPerformanceCounter(&draw_end); QueryPerformanceFrequency(&freq);
+                auto st=slang_status(); static unsigned samples;
+                if(samples++<20000) std::fprintf(stderr,"slang-timing: qpc=%lld freq=%lld field=%d cpu_draw_ms=%.5f gpu_render_ms=-1 phase=%s requested=%d active=%d generation=%llu compile=%llu presented=1 external=%d source=%ux%u client=%dx%d viewport=%.5f,%.5f,%.5f,%.5f kind=%s source_epoch=%llu source_field=%llu draw_seq=%llu present_seq=%llu\n",
+                    draw_end.QuadPart,freq.QuadPart,g_draw_field,g_draw_submit_ms,slang_phase(st.phase),st.requested,st.active,
+                    (unsigned long long)st.generation,(unsigned long long)st.compile_count,g_screen_last.external,
+                    g_screen_last.source_w,g_screen_last.source_h,g_win_w,g_win_h,g_screen_last.viewport.TopLeftX,
+                    g_screen_last.viewport.TopLeftY,g_screen_last.viewport.Width,g_screen_last.viewport.Height,
+                    source_kind_name(g_source_kind),(unsigned long long)g_source_epoch,(unsigned long long)g_source_field,
+                    (unsigned long long)g_draw_seq,(unsigned long long)g_present_seq);
+            }
             drawn = GetTickCount64();
             if (fresh) {                        // how evenly the pictures come, every 600 of them
                 static LARGE_INTEGER f, last;
@@ -1011,6 +1338,8 @@ static void window_thread() {
                     int made = g_made;
                     std::fprintf(stderr, "picture: %d fields made, 600 drawn at %dx%d, %.1f ms apart, %.1f at most; GPU %.2f ms, %.2f at most\n", made - from, g_tex_w, g_tex_h, all / n, worst, g_clock.n ? g_clock.all / g_clock.n : 0, g_clock.worst);
                     g_clock.n = 0; g_clock.all = g_clock.worst = 0;
+                    if (g_mids) std::fprintf(stderr, "picture: %d of them ours, in between or with the ground put back, %.2f ms a field of the CPU, %.2f at most\n", g_mids, g_mid_all / g_mids, g_mid_worst);
+                    g_mids = 0; g_mid_all = g_mid_worst = 0;
                     std::fflush(stderr);
                     n = 0; from = made; worst = all = 0;
                 }
@@ -1110,9 +1439,23 @@ bool host_open() {
     if (const char* s = std::getenv("SF3_SOFT")) g_own = *s != '1';
     timeBeginPeriod(1);
     g_frame_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    std::thread(window_thread).detach();
+    if(!g_frame_event) { timeEndPeriod(1); return false; }
+    g_host_finish=false; g_window_thread=std::thread(window_thread);
     while (!g_ready) Sleep(1);
-    return !g_failed;
+    if(g_failed) { sf3_host_finish(); return false; }
+    return true;
+}
+void sf3_host_finish() {
+    if(!g_window_thread.joinable()) return;
+    if(g_window_thread.get_id()==std::this_thread::get_id()) {
+        finish_shader_owner(); // fatal on owner: _Exit will bypass stack unwinding
+        return;
+    }
+    g_host_finish=true;
+    SetEvent(g_frame_event);
+    g_window_thread.join();
+    CloseHandle(g_frame_event); g_frame_event=nullptr;
+    timeEndPeriod(1);
 }
 bool sf3_present() {
     if (g_cfg.headless || !g_own) return false;
@@ -1123,7 +1466,7 @@ bool sf3_present() {
 bool host_wants_frame() { return !g_cfg.headless; }
 void host_present(const Frame& f) {
     if (g_cfg.headless) return;
-    { std::lock_guard<std::mutex> l(g_lock); g_new = f; g_have_new = true; }
+    { std::lock_guard<std::mutex> l(g_lock); g_new = f; g_have_new = true; ++g_made; }
     SetEvent(g_frame_event);
 }
 static int g_speed = 100;                       // percent, made up anew at each field
@@ -1212,6 +1555,9 @@ void host_pace(uint64_t now) {
     const int speed = g_speed;                          // of the field that has just ended
     speed_choose();
     sf3_repeat_waits(g_speed);
+    unit_spells_keep();
+    curses_keep();
+    wide_room();
     if (g_cfg.headless) return;
     static LARGE_INTEGER freq;
     static double due;

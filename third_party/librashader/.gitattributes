@@ -1,0 +1,4 @@
+# Preserve the original Rust license document byte-for-byte, including upstream whitespace.
+RUST-COPYRIGHT-LIBRARY.html -text -whitespace
+# Generated notice text retains upstream quotation whitespace; IDs cover normalized LF bytes.
+THIRD-PARTY-NOTICES.txt text eol=lf -whitespace

@@ -11,19 +11,23 @@
 // the order they load (the VBlank count before the pads, which go on from it),
 // so a part this build reads differently is refused rather than read wrong. A dump is written from a
 // copy on a thread of its own, beside the file and renamed over it.
+#include "room.h"
 #include "saturn.h"
 #include "sf3.h"
 #include "state.h"
+#include "state_format.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
-#include <map>
 #include <thread>
 
-static const char kMagic[8] = {'S', 'A', 'T', 'S', 'T', 'A', 'T', 'E'};
-static const uint32_t kVersion = 102;            // SF3-PC-Origin: our own parts
+using state_format::kMagic;
+using state_format::kVersion;
+using state_format::Parts;
+using state_format::kOther;
+using state_format::take_apart;
 extern bool g_sh2_state_due;
 
 // An optional part may be missing from a dump made before it existed; its fields keep their values.
@@ -34,7 +38,7 @@ static const struct { const char* name; void (*fn)(State&); bool optional; } kPa
     {"sound", sound_state},     {"scsp", scsp_state},       {"tasks", tasks_state},     {"cddrive", cddrive_state, true},
     {"cdfs", cdfs_state, true},   {"clock", clock_state, true}, {"cdpos", cdpos_state, true},
     {"text", text_state, true},                     // SF3-PC-Origin: the translation (text.cpp)
-    {"letters", letters_state, true}, {"cdmore", cdmore_state, true},
+    {"letters", letters_state, true}, {"cdmore", cdmore_state, true}, {"room", room_state, true},
 };
 
 static std::string g_loading_path;
@@ -175,9 +179,6 @@ void state_finish() {
 }
 
 // ---- loading --------------------------------------------------------------------------------
-using Parts = std::map<std::string, std::vector<uint8_t>>;
-static const char kOther[] = "a dump in another format's version";
-
 static const char* read_file(const std::string& path, std::vector<uint8_t>& bytes) {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return "cannot open it";
@@ -187,29 +188,10 @@ static const char* read_file(const std::string& path, std::vector<uint8_t>& byte
     return nullptr;
 }
 
-static const char* take_apart(const std::vector<uint8_t>& bytes, size_t from, Parts& parts) {
-    size_t at = from + sizeof kMagic + sizeof kVersion;
-    uint32_t version;
-    if (bytes.size() < at || std::memcmp(bytes.data() + from, kMagic, sizeof kMagic)) return "not a dump";
-    std::memcpy(&version, bytes.data() + from + sizeof kMagic, sizeof version);
-    if (version != kVersion) return kOther;
-    while (at < bytes.size()) {
-        uint8_t n = bytes[at++];
-        uint64_t size;
-        if (bytes.size() - at < n + sizeof size) return "cut short";
-        std::string name(reinterpret_cast<const char*>(bytes.data() + at), n);
-        std::memcpy(&size, bytes.data() + at + n, sizeof size);
-        at += n + sizeof size;
-        if (bytes.size() - at < size) return "cut short";
-        parts[name].assign(bytes.begin() + (std::ptrdiff_t)at, bytes.begin() + (std::ptrdiff_t)(at + size));
-        at += size;
-    }
-    return nullptr;
-}
-
 static void apply(Parts& parts) {
     for (auto& p : kParts) {
         auto it = parts.find(p.name);
+        if (it == parts.end() && p.fn == room_state) room_none();
         if (it == parts.end() && p.optional) continue;
         if (it == parts.end()) state_fail((std::string("no part ") + p.name).c_str());
         State s;
@@ -301,7 +283,7 @@ static int quick_read(const std::string& path, Parts& parts) {
     static const char* const changing[] = {"bios", "smpc", "cdblock", "vdp1", "text", "letters", "cdmore"};      // of no fixed size
     for (auto& p : kParts) {
         auto it = parts.find(p.name);
-        if (it == parts.end() && p.fn == cdmore_state) continue;                       // versions before 1.11.4 had none
+        if (it == parts.end() && (p.fn == cdmore_state || p.fn == room_state)) continue;     // versions before 1.11.4 and 1.15.0 had none
         if (it == parts.end()) return QUICK_OTHER;
         if (std::any_of(std::begin(changing), std::end(changing), [&](const char* c) { return !std::strcmp(c, p.name); })) continue;
         State s;

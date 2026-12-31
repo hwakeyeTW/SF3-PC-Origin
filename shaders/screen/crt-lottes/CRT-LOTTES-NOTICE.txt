@@ -1,0 +1,5 @@
+CRT-Lottes shader and single-pass preset
+Source: https://github.com/libretro/slang-shaders/tree/16d0b66f03744185bdeb674e068f7702047942e6/crt
+Shader: crt/shaders/crt-lottes.slang
+Preset: crt/crt-lottes.slangp
+The shader declares "PUBLIC DOMAIN CRT STYLED SCAN-LINE SHADER" and identifies Timothy Lottes as author; this declaration is retained verbatim in the unchanged shader. The preset is a four-line configuration referencing that shader only. No external include, LUT, or resource file is required.

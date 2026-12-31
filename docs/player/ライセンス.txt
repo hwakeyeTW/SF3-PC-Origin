@@ -19,5 +19,9 @@
 ・ドット文字は Fusion Pixel Font（SIL Open Font License 1.1、lang\font12-OFL.txt）です。
   収録元の Ark Pixel、Cubic 11、Galmuri のライセンスは licenses フォルダーにあります。
 ・変換プログラムには Python（PSF License、converter\python\LICENSE.txt）を同梱しています。
+・AMD FidelityFX FSR1（MIT）と MMPX（MIT）は 2D 素材フィルターで使用します。licenses\AMD-FidelityFX-FSR1.txt、licenses\MMPX.txt を参照してください。
+・CRT-Lottes Shader は作者 Timothy Lottes のパブリックドメイン宣言に基づきます。元の Shader、単一のプリセットおよび宣言は shaders\screen\crt-lottes\ にあります。
+・任意の librashader 0.12.1 DLL は MPL-2.0、C API ヘッダーは MIT です。shader_runtime\SOURCE.txt に固定ソースとビルド方法、LICENSE-MPL-2.0.md と C-HEADER-MIT.txt に元のライセンスを収録しています。
+  同じフォルダーの BUILD-INVENTORY.json は実際のビルドで使用した外部パッケージとソースの索引、THIRD-PARTY-NOTICES.txt は対応するライセンスと著作権通知、RUST-COPYRIGHT-LIBRARY.html は Rust ライブラリーのライセンス情報です。ビルド集合は厳密なバイナリーリンク一覧とは異なります。
 ・中国語（繁体字）の訳文は陳志東氏の中国語化を元に、2026 年に日本語の原文と照らして改訂したものです。
   元の訳の権利は訳者に帰属し、上記のどのライセンスの対象でもありません。商用利用はご遠慮ください。

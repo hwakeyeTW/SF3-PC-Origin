@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "../include/material_filter_modes.h"
 
 enum Action {
     ACT_UP, ACT_DOWN, ACT_LEFT, ACT_RIGHT, ACT_A, ACT_B, ACT_C, ACT_X, ACT_Y, ACT_Z, ACT_L, ACT_R, ACT_START,
@@ -36,14 +37,18 @@ struct Config {
     int detail = 0;                 // the picture's dots drawn finer, times; 0 as fine as the window
     int wide = 1;                   // 16:9, the scene going on at both sides; 0 the original 4:3
     int water = 1;                  // the water correction
+    int fill = 0;                   // attack scenes over the whole height, without the original's black bars
     int smooth = 1;                 // fewer pauses: the CPU quicker than the Saturn's in the game's own scenes
     int faces = 1;                  // scenario 3's redrawn portraits, when they have been made from the Premium Disc
     int lang = 1;                   // the text: 0 the disc's, 1 the translation
     int ui = 0;                     // our own windows: 0 Chinese, 1 Japanese (ui.h): Japanese only once the player has chosen it
     std::string font = "Microsoft JhengHei";      // of the translation; empty: pixel characters like the original's
     int bold = 0;                   // that font a little heavier
-    int texture = 0;                // of 3D models: 0 dot by dot as the original, 1 smooth, 2 redrawn finer
-    int filter = 1;                 // 0 sharp dots, 1 smooth
+    int sixty = 0;                  // a picture of our own between two of the game's: 60 a second for its 30
+    int texture = 0;                // of 3D models and the ground: 0 dot by dot as the original, 1 smooth, 2 redrawn finer
+    int texture2d = material_filter::Original; // stable 2D selector IDs, 0..6
+    int filter = 1;                 // legacy final scaler / fallback: 0 sharp dots, 1 smooth
+    int screen_filter = 0;          // 0 legacy scaler, 1 CRT
     int update_check = 0;           // look for a newer version when the first window opens
     std::string update_skip;        // the version the player does not want to hear about
     int deadzone = 30;              // percent of a stick's way

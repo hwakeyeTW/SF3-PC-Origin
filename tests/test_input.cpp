@@ -210,8 +210,93 @@ static void parser() {
     }
     std::printf("%d HID devices, reports parsed as %d of them\n", devices, tried);
 }
+static void filter_settings() {
+    auto load = [](const std::string& text) {
+        { std::ofstream f(exe_dir() + "settings.ini"); f << text; }
+        g_conf = Config();
+        config_load();
+    };
+    load("");
+    check("new material defaults original", g_conf.texture2d, 0);
+    check("new screen defaults legacy", g_conf.screen_filter, 0);
+    check("new screen default soft", g_conf.filter, 1);
+    load("filter=0\ntexture=2\n");
+    check("old sharp preserved", g_conf.filter, 0); check("old 3D preserved", g_conf.texture, 2);
+    check("old 2D original", g_conf.texture2d, 0); check("old post legacy", g_conf.screen_filter, 0);
+    const char* two[] = {"nearest", "scale2x", "mmpx", "easu", "easu_rcas_weak", "easu_rcas_medium", "easu_rcas_strong"};
+    const char* post[] = {"sharp", "smooth", "crt"};
+    for (int m = 0; m < 7; ++m) for (int n = 0; n < 3; ++n) {
+        load(std::string("texture2d=") + two[m] + "\nscreen_filter=" + post[n] + "\nfilter=0\ntexture=1\nvolume=27\n");
+        check("2D token", g_conf.texture2d, m);
+        check("post token", g_conf.screen_filter, n == 2 ? 1 : 0);
+        check("legacy or fallback scaler", g_conf.filter, n == 1 ? 1 : 0);
+        check("unrelated 3D unchanged", g_conf.texture, 1);
+        check("unrelated volume unchanged", g_conf.volume, 27);
+        config_save();
+        auto ini = file();
+        check("2D token saved", ini.find(std::string("texture2d=") + two[m] + "\n") != std::string::npos, 1);
+        check("screen token saved", ini.find(std::string("screen_filter=") + post[n] + "\n") != std::string::npos, 1);
+        g_conf = Config(); config_load();
+        check("2D readback", g_conf.texture2d, m);
+        check("screen readback", g_conf.screen_filter, n == 2 ? 1 : 0);
+        check("legacy scaler readback", g_conf.filter, n == 1 ? 1 : 0);
+    }
+    // Removed screen selectors and noncanonical values keep the FINAL numeric
+    // legacy filter regardless of the order of keys or earlier screen tokens.
+    for (const char* old : {"fsr_easu", "fsr_easu_rcas_weak", "0", "1", "2", "3", "-1", "99"}) {
+        for (int legacy : {0, 1}) {
+            std::string num = "filter=" + std::to_string(legacy) + "\n";
+            std::string sel = std::string("screen_filter=") + old + "\n";
+            for (const auto& text : {num + sel, sel + num, std::string("screen_filter=crt\n") + num + sel,
+                                    std::string("screen_filter=sharp\n") + sel + num}) {
+                load(text + "texture2d=easu_rcas_strong\ntexture=2\nvolume=34\n");
+                check("removed screen safely off", g_conf.screen_filter, 0);
+                check("removed screen preserves last legacy", g_conf.filter, legacy);
+                check("removed screen preserves 2D RCAS", g_conf.texture2d, 6);
+                check("removed screen preserves 3D", g_conf.texture, 2);
+                check("removed screen preserves volume", g_conf.volume, 34);
+                config_save();
+                check("removed screen normalized", file().find(std::string("screen_filter=") + (legacy ? "smooth\n" : "sharp\n")) != std::string::npos, 1);
+                g_conf = Config();config_load();
+                check("removed screen readback off", g_conf.screen_filter, 0);
+                check("removed screen readback legacy", g_conf.filter, legacy);
+            }
+        }
+    }
+    for (int invalid : {-1, 2, 3, 99}) {
+        load("filter=1\nscreen_filter=crt\ntexture2d=easu_rcas_medium\n");
+        g_conf.screen_filter = invalid;
+        config_save();
+        check("invalid screen save safe original", file().find("screen_filter=smooth\n") != std::string::npos, 1);
+        g_conf = Config();config_load();
+        check("invalid screen saved readback off", g_conf.screen_filter, 0);
+        check("invalid screen saved readback soft", g_conf.filter, 1);
+    }
+    load("screen_filter=sharp\nfilter=1\n");check("sharp wins regardless of key order", g_conf.filter, 0);
+    load("screen_filter=smooth\nfilter=0\n");check("smooth wins regardless of key order", g_conf.filter, 1);
+    load("filter=0\nscreen_filter=fsr_easu\nscreen_filter=crt\n");
+    check("later CRT wins", g_conf.screen_filter, 1);check("CRT retains old clear", g_conf.filter, 0);
+    load("filter=1\nscreen_filter=unknown_future\ntexture2d=99\ntexture=2\n");
+    check("unknown 2D safe original", g_conf.texture2d, 0);
+    check("unknown post safe legacy", g_conf.screen_filter, 0);
+    check("unknown post retains soft", g_conf.filter, 1);
+    check("unknown material retains 3D", g_conf.texture, 2);
+    load("filter=1\nscreen_filter=sharp\ntexture2d=mmpx\n");
+    check("screen token overrides preceding legacy", g_conf.filter, 0);
+    { std::ofstream f(exe_dir() + "settings.ini"); f << "filter=0\n"; }
+    config_load();
+    check("missing 2D resets", g_conf.texture2d, 0);
+    check("missing post resets", g_conf.screen_filter, 0);
+    for (int invalid : {-1, 7, 99}) {
+        g_conf.texture2d = invalid;
+        config_save();
+        check("invalid 2D save safe original", file().find("texture2d=nearest\n") != std::string::npos, 1);
+        g_conf = Config(); config_load();
+        check("invalid 2D saved readback", g_conf.texture2d, 0);
+    }
+}
 int main() {
-    parser(); xbox(); known(); names(); unknown(); guide(); settings();
+    parser(); xbox(); known(); names(); unknown(); guide(); settings(); filter_settings();
     std::printf(bad ? "%d wrong\n" : "controller mapping: all right\n", bad);
     return bad != 0;
 }
